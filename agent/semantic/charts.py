@@ -181,7 +181,8 @@ class ChartSpec(Strict):
                                          description="[from, to] dates, both included. Only with fixed_dates")
     fixed_dates: bool = Field(default=False, description="Set only if the user asked for specific dates")
     time_axis: bool | None = Field(default=None, description="Whether time runs along the bottom. With a dimension it "
-                                                             "doesn't: the chart compares that dimension across the window")
+                                                             "doesn't: the chart compares that dimension across the window. "
+                                                             "On a table, true lists a row per period")
     filters: list[QueryFilter] = Field(default_factory=list, description="Conditions this chart always has")
     segments: list[str] = Field(default_factory=list)
     limit: int = Field(default=DEFAULT_LIMIT, ge=1, le=RAW_LIMIT)
@@ -258,6 +259,8 @@ class ChartSpec(Strict):
         over the last 12 months compares classes: a month per bar would be a different chart."""
         if self.viz in TIME_SERIES or self.viz is Viz.CALENDAR:
             return True
+        if self.viz is Viz.TABLE:  # a table lists periods only when asked, as a workbook's results do
+            return bool(self.time_axis and self.time_dimension and self.grain)
         if self.viz not in X_AXIS_CHARTS or not (self.time_dimension and self.grain):
             return False
         if self.time_axis is not None:

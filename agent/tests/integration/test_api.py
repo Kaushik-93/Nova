@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from agent.api.main import create_app
 from agent.api.runs import RunManager
 from agent.config import get_settings
+from agent.chat_agent import ChatResult, ShownResult
 from agent.dashboard_agent import RunResult, RunStatus
 
 pytestmark = pytest.mark.integration
@@ -178,3 +179,88 @@ def test_a_skill_is_served_with_its_definitions(client):
 
 def test_an_unknown_dashboard_is_404(client):
     assert client.get("/api/dashboards/nope").status_code == 404
+
+
+# --- Chat -----------------------------------------------------------------------------------------
+
+CHART = {"key": "rentals", "title": "Rentals", "viz": "big_number", "measures": ["demo_rental__agreements.count"]}
+
+
+class FakeChat:
+    """Answers every question the same way, with one result."""
+
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, *, context, thread_id, sink, prompt, **options):
+        self.calls.append({"prompt": prompt, **options})
+        sink({"event": "result", "agent": "main", "index": 0, "chart": CHART, "explanation": "e"})
+        return ChatResult(status=RunStatus.FINISHED, thread_id=thread_id, run_id=context.run_id,
+                          answer=f"answer to {prompt}", results=[ShownResult(chart=CHART, explanation="e", certified=False)])
+
+
+@pytest.fixture
+def fake_chat(client):
+    runs = client.app.state.services.runs
+    stub = FakeChat()
+    original, runs._chat_runner = runs._chat_runner, stub
+    yield stub
+    runs._chat_runner = original
+
+
+@pytest.fixture
+def analyst(client):
+    email, password = f"analyst-{uuid.uuid4().hex[:8]}@nova.local", "a-long-test-password"
+    assert client.post("/api/users", json={"email": email, "password": password, "role": "analyst"}).status_code == 201
+    other = TestClient(client.app)
+    assert other.post("/api/auth/login", json={"email": email, "password": password}).status_code == 200
+    yield other
+    with client.app.state.services.pool.connection() as conn:
+        conn.execute("DELETE FROM users WHERE email = %s", (email,))
+
+
+def test_a_chat_keeps_its_turns_and_only_its_owner_can_read_or_continue_it(client, fake_chat, analyst):
+    first = client.post("/api/chats", json={"prompt": "p"})
+    assert first.status_code == 202, first.text
+    thread = first.json()["thread_id"]
+    assert thread.startswith("chat-")
+    assert "event: end" in wait_for(client, first.json()["run_id"])
+    follow_up = client.post("/api/chats", json={"prompt": "p", "thread_id": thread})
+    assert follow_up.json()["thread_id"] == thread
+    wait_for(client, follow_up.json()["run_id"])
+
+    turns = client.get(f"/api/chats/{thread}").json()["turns"]
+    assert [turn["status"] for turn in turns] == ["finished", "finished"]
+    assert turns[0]["result"]["answer"] == "answer to p"
+    assert turns[0]["result"]["results"][0]["chart"]["key"] == "rentals"
+    assert "created_by" not in turns[0]
+    assert {"thread_id": thread, "title": "p", "turns": 2}.items() <= next(
+        chat for chat in client.get("/api/chats").json() if chat["thread_id"] == thread).items()
+    assert all(run["thread_id"] != thread for run in client.get("/api/runs").json())  # chats aren't dashboards
+
+    assert analyst.get(f"/api/chats/{thread}").status_code == 404
+    assert analyst.post("/api/chats", json={"prompt": "p", "thread_id": thread}).status_code == 404
+    assert all(chat["thread_id"] != thread for chat in analyst.get("/api/chats").json())
+
+
+def test_an_empty_question_is_refused(client, fake_chat):
+    assert client.post("/api/chats", json={"prompt": "  "}).status_code == 400
+
+
+def test_a_chat_run_cannot_be_resumed_as_a_dashboard(client, fake_chat):
+    run_id = client.post("/api/chats", json={"prompt": "p"}).json()["run_id"]
+    wait_for(client, run_id)
+    assert client.post(f"/api/runs/{run_id}/resume", json={"answer": "x"}).status_code == 400
+
+
+def test_a_workbook_question_carries_the_open_query_and_stays_out_of_the_chat_list(client, fake_chat):
+    query = {"key": "t", "title": "T", "viz": "big_number", "measures": ["demo_rental__agreements.count"]}
+    started = client.post("/api/chats", json={"prompt": "p", "workbook_chart": query}).json()
+    assert started["thread_id"].startswith("workbook-")
+    wait_for(client, started["run_id"])
+    assert fake_chat.calls[-1]["current_chart"]["key"] == "t"
+    assert client.get(f"/api/chats/{started['thread_id']}").json()["turns"][0]["status"] == "finished"
+    assert all(chat["thread_id"] != started["thread_id"] for chat in client.get("/api/chats").json())
+    plain = client.post("/api/chats", json={"prompt": "p"}).json()
+    wait_for(client, plain["run_id"])
+    assert fake_chat.calls[-1]["current_chart"] is None

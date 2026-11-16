@@ -18,8 +18,13 @@ export type ChartSpec = {
   grain?: "day" | "week" | "month" | "quarter" | "year" | null;
   periods?: number | null;
   include_partial_period?: boolean;
+  date_range?: string[] | null;
+  fixed_dates?: boolean;
   time_axis?: boolean | null;
+  filters?: { member: string; operator: string; values: string[] }[];
+  segments?: string[];
   limit?: number;
+  descending?: boolean;
   horizontal?: boolean;
   stacking?: "none" | "stacked" | "percent";
   donut?: boolean;
@@ -66,6 +71,7 @@ const X_AXIS = new Set<Viz>([...TIME_SERIES, "bar", "dots", "combo", "waterfall"
 /** Whether time runs along the bottom; the same rule as the server's. */
 export function timeOnX(spec: ChartSpec): boolean {
   if (TIME_SERIES.has(spec.viz) || spec.viz === "calendar") return true;
+  if (spec.viz === "table") return Boolean(spec.time_axis && spec.time_dimension && spec.grain);
   if (!X_AXIS.has(spec.viz) || !spec.time_dimension || !spec.grain) return false;
   if (spec.time_axis != null) return spec.time_axis;
   return spec.dimensions.length < (spec.viz === "heatmap" ? 2 : 1);

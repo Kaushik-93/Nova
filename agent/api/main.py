@@ -16,12 +16,13 @@ from pydantic import BaseModel
 from sse_starlette.sse import EventSourceResponse
 from starlette.middleware.sessions import SessionMiddleware
 
-from agent.api import (auth, dashboards as dashboard_routes, projects as project_routes, semantic as semantic_routes,
-                       sources as source_routes, users)
+from agent.api import (auth, chats as chat_routes, dashboards as dashboard_routes, projects as project_routes,
+                       semantic as semantic_routes, sources as source_routes, users, workbooks as workbook_routes)
 from agent.api.auth import LoginThrottle, User, check_secret, create_sso_client, current_user, ensure_admin, require_admin, require_builder
 from agent.api.runs import RunManager
 from agent.api.timing import summarise
 from agent.config import Settings, get_settings
+from agent.chat_agent import run_chat
 from agent.dashboard_agent import run_dashboard
 from agent.db import apply_schema, create_checkpointer, create_langgraph_pool, create_pool, create_store
 from agent.harness.audit import AuditLog
@@ -67,15 +68,20 @@ class Services:
         self.audit = AuditLog(self.pool)
         self.executor = SqlExecutor(settings.trino_url, self.audit)
         self.model = build_model(settings)
+        self.chat_model = build_model(settings, effort=settings.nova_chat_effort)
         self.throttle = LoginThrottle()
         self.sso = create_sso_client(settings)
         ensure_admin(self.pool, settings.nova_admin_email, settings.nova_admin_password)
-        self.runs = RunManager(self.pool, self._run)
+        self.runs = RunManager(self.pool, self._run, chat_runner=self._chat)
         self.runs.mark_abandoned()
 
     def _run(self, **options: Any) -> Any:
         return run_dashboard(settings=self.settings, pool=self.pool, model=self.model, checkpointer=self.checkpointer,
                              store=self.long_term, **options)
+
+    def _chat(self, **options: Any) -> Any:
+        return run_chat(settings=self.settings, pool=self.pool, model=self.chat_model, checkpointer=self.checkpointer,
+                        **options)
 
     def profile_source(self, **options: Any) -> None:
         source_routes.profile_source(self, **options)
@@ -112,6 +118,8 @@ def create_app() -> FastAPI:
     app.include_router(source_routes.router)
     app.include_router(semantic_routes.router)
     app.include_router(dashboard_routes.router)
+    app.include_router(chat_routes.router)
+    app.include_router(workbook_routes.router)
 
     @app.exception_handler(NovaError)
     async def nova_error(request: Request, error: NovaError) -> JSONResponse:

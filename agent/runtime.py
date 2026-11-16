@@ -95,8 +95,10 @@ class Runtime:
 
 def make_runtime(settings: Settings, pool: ConnectionPool, model: BaseChatModel, *, context: RunContext,
                  dashboard_key: str, thread_id: str = "", sink: EventSink | None = None,
-                 access: UserAccess | None = None, project_id: str | None = None) -> Runtime:
-    """`access=None` is the command line and tests. The API always passes the user's access."""
+                 access: UserAccess | None = None, project_id: str | None = None,
+                 limits: BudgetLimits | None = None) -> Runtime:
+    """`access=None` is the command line and tests. The API always passes the user's access.
+    `limits` replaces the settings' budget, for runs smaller than building a dashboard."""
     audit = AuditLog(pool)
     store = SkillStore(settings.nova_skills_dir, pool)
 
@@ -111,9 +113,9 @@ def make_runtime(settings: Settings, pool: ConnectionPool, model: BaseChatModel,
         cube=AuditedCubeClient(settings.cube_url, settings.cubejs_api_secret, audit=audit, context=context),
         cube_identity=identity_for(access, visible, user_id=context.user_id),
         store=store,
-        budget=RunBudget(BudgetLimits(max_steps=settings.nova_max_steps, max_tokens=settings.nova_max_tokens,
-                                      max_wall_seconds=settings.nova_max_wall_seconds,
-                                      max_sql_queries=settings.nova_max_sql_queries)),
+        budget=RunBudget(limits or BudgetLimits(max_steps=settings.nova_max_steps, max_tokens=settings.nova_max_tokens,
+                                                max_wall_seconds=settings.nova_max_wall_seconds,
+                                                max_sql_queries=settings.nova_max_sql_queries)),
         policy=build_policy(visible, access, store),
         state=BuildState(dashboard_key=dashboard_key, thread_id=thread_id, project_id=project_id),
     )

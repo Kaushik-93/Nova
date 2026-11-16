@@ -18,6 +18,7 @@ export type Stage = { key: string; agent: string; steps: Step[]; seconds: number
 
 export const AGENT_NAMES: Record<string, string> = {
   main: "Nova",
+  chat: "Nova",
   modeler: "Modeler",
   chart_designer: "Chart designer",
   verifier: "Verifier",
@@ -52,6 +53,7 @@ const TOOL_LABELS: Record<string, string> = {
   get_chart_data: "Checking a chart's data",
   render_dashboard_screenshot: "Opening it in a real browser",
   finish_dashboard: "Running the final checks",
+  show_result: "Showing the answer",
 };
 
 export const toolLabel = (tool: string) => TOOL_LABELS[tool] ?? tool;

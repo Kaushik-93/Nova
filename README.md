@@ -4,7 +4,8 @@ A GenAI BI platform. Connect your data sources, and an AI agent learns them and 
 dashboards from a sentence or two, on a semantic layer (Cube) that every number comes from.
 
 > **Status: in development.** You can sign in, connect sources, limit people to their own
-> tenants, and build dashboards from a prompt while you watch the agent work.
+> tenants, ask questions in a chat, explore in workbooks, and build dashboards from a prompt while
+> you watch the agent work.
 
 ## Quickstart
 
@@ -54,6 +55,19 @@ each step. Review the definitions in the **Catalog**: until a person approves on
 are marked AI-inferred rather than Certified. The password is
 stored encrypted and is never returned or shown to the agent. Use a read-only login.
 
+## Asking and exploring
+
+- **Home** and **Analytics chat** answer a question from the semantic model, as a chart or table
+  marked Certified or AI-inferred, with the SQL Cube ran, a CSV, and the reasoning behind it.
+  Follow-ups carry on the conversation.
+- **Workbooks** build a query by hand, a tab at a time: pick measures and dimensions by cube, group
+  by a time grain, add filters, and switch between results and a chart. **Ask AI** changes the open
+  tab's query, and **Add to dashboard** puts a tab on a sheet. Workbooks are private to whoever made them.
+- **Explore** on any answer opens it in a new workbook.
+
+Chat answers use a lower reasoning effort than dashboard builds, set by `NOVA_CHAT_EFFORT` (OpenAI
+models only).
+
 ## People and tenants
 
 Nobody sees any data until an administrator gives them access under **People**.
@@ -61,7 +75,7 @@ Nobody sees any data until an administrator gives them access under **People**.
 | Role | Can |
 |---|---|
 | Administrator | Everything, on all data |
-| Analyst | Build dashboards from the sources they can read |
+| Analyst | Ask questions, explore in workbooks and build dashboards, on the sources they can read |
 | Viewer | Open dashboards shared with them |
 
 If a source holds several tenants' data, open **Sources**, choose **Tenants** and confirm the tenant

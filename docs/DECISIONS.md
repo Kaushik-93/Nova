@@ -1,6 +1,9 @@
 # Decisions
 
-Choices the build prompt left open, most recent last.
+Choices the build prompt left open, most recent last. Each is kept as it was made, so where a later
+one changes an earlier one, the later one holds. Since D-061 removed Superset, D-002, D-005, D-010 to
+D-012, D-028 and D-029 describe how Nova used to work, and D-062 replaced how D-036 works out a
+filter's reach.
 
 ## D-001: Host ports in the 1xxxx range, bound to localhost
 
@@ -439,3 +442,24 @@ dashboard and the run's user, so it sees exactly what that person would and can 
 Every Cube load an agent run makes is written to the audit log as `semantic_query`, with the query,
 the cubes it read, the identity's limits, and the rows returned or why it was refused, as its SQL
 already was. People opening dashboards aren't logged, just as viewing a Superset chart wasn't.
+
+## D-065: Analytics Chat is a light agent whose answers are chart specs
+
+A question runs a small agent with no subagents: it reads the skills, queries Cube, and shows its
+answer with `show_result`, which takes the same chart spec a dashboard does. The spec is stored and
+streamed, never the rows: the page fetches the numbers from `/api/semantic/chart` as the person
+looking, so an answer can't show anyone more than their own query would, and SQL, CSV and Explore
+all start from the query it became. Chats run in their own worker pool, so nobody waits behind a
+dashboard being built, with a smaller budget, and at low reasoning effort on OpenAI models
+(`NOVA_CHAT_EFFORT`), since a first answer took four minutes at the default. Conversations are
+private to whoever started them.
+
+## D-066: Workbooks are private, and shared by adding a tab to a dashboard
+
+A workbook is someone's own exploration, a chart spec per tab, so it needs no sharing rules of its
+own. A tab is shared by adding it to a dashboard its owner may change, where the project's rules
+apply; it's run as them first, and the dashboard's filters are worked out again. The semantic SQL is
+shown read-only: the SQL API's own pushdown path hasn't been checked against `queryRewrite`.
+A workbook's assistant is a chat run of kind `workbook` that's given the open tab's query, and a
+person chooses to use its answer in the tab. A table lists a row per period only when `time_axis` is
+set, which is how a tab's Results view shows a query grouped by month.

@@ -10,6 +10,9 @@ class Settings(BaseSettings):
 
     model_provider: str = "anthropic"
     model_name: str = "claude-opus-5-5"
+    # How hard the model thinks when answering in a chat, where someone is waiting. OpenAI models
+    # only: low, medium or high. Empty uses the model's default.
+    nova_chat_effort: str = "low"
 
     trino_url: str = "http://trino:8080"
     cube_url: str = "http://cube:4000"

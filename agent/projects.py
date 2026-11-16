@@ -44,9 +44,9 @@ class Project(BaseModel):
     sheets: list[Sheet] = Field(default_factory=list)
 
 
-def new_slug(name: str) -> str:
+def new_slug(name: str, *, fallback: str = "project") -> str:
     """A readable address, unique whatever the name is. Names don't have to be unique."""
-    base = "project"
+    base = fallback
     with contextlib.suppress(InvalidRequest):
         base = skill_slug(name)[:48].strip("-")
     return f"{base}-{uuid.uuid4().hex[:6]}"

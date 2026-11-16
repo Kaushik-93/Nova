@@ -120,6 +120,9 @@ Verified for later phases, and pinned when they start:
 - `response_format` raises on a missing field and loses the run, which is one reason the
   profiler submits through a tool (D-023).
 - `usage_metadata` is populated, so budgets count real tokens.
+- `reasoning={"effort": "low"}` works with tools on the Responses API. At the default effort, one
+  model call in a chat took four minutes; at `low`, each question in a two-question test took about a
+  minute (2026-11-11). That's why chat has its own setting, `NOVA_CHAT_EFFORT`.
 
 **langchain-anthropic 1.7.9 with `claude-opus-5-5`** (from source, not tested live)
 - `temperature` and `thinking: disabled` are rejected. Lower effort with

@@ -16,13 +16,16 @@ REQUEST_TIMEOUT_SECONDS = 300
 MAX_RETRIES = 4  # with backoff, inside the provider client
 
 
-def build_model(settings: Settings) -> BaseChatModel:
+def build_model(settings: Settings, *, effort: str | None = None) -> BaseChatModel:
+    """`effort` lowers how hard an OpenAI model reasons, for answers someone is waiting on. Claude's
+    equivalent hasn't been checked live (docs/VERSIONS.md), so Claude keeps its default."""
     common = {"timeout": REQUEST_TIMEOUT_SECONDS, "max_retries": MAX_RETRIES}
     match settings.model_provider:
         case "openai":
             # Luna rejects tools plus reasoning on chat completions, so this has to
             # be the Responses API.
-            return init_chat_model(f"openai:{settings.model_name}", use_responses_api=True, **common)
+            reasoning = {"reasoning": {"effort": effort}} if effort else {}
+            return init_chat_model(f"openai:{settings.model_name}", use_responses_api=True, **reasoning, **common)
         case "anthropic":
             return init_chat_model(f"anthropic:{settings.model_name}", max_tokens=16_000, **common)
     raise InvalidRequest(f"unknown MODEL_PROVIDER {settings.model_provider!r}; use 'openai' or 'anthropic'")

@@ -1,6 +1,6 @@
 "use client";
 
-import { Database, FolderOpen, Library, LogOut, Moon, Sparkles, Sun, Users } from "lucide-react";
+import { Database, FolderOpen, House, Library, LogOut, MessageSquare, Moon, Sparkles, Sun, Table2, Users } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -14,6 +14,9 @@ type Item = { href: string; label: string; icon: typeof Sparkles; roles: Role[] 
 
 const GROUPS: Item[][] = [
   [
+    { href: "/", label: "Home", icon: House, roles: ["admin", "analyst"] },
+    { href: "/chat", label: "Analytics chat", icon: MessageSquare, roles: ["admin", "analyst"] },
+    { href: "/workbooks", label: "Workbooks", icon: Table2, roles: ["admin", "analyst"] },
     { href: "/builder", label: "Build a dashboard", icon: Sparkles, roles: ["admin", "analyst"] },
     { href: "/projects", label: "Projects", icon: FolderOpen, roles: ["admin", "analyst", "viewer"] },
     { href: "/catalog", label: "Catalog", icon: Library, roles: ["admin", "analyst"] },
@@ -95,13 +98,13 @@ export function Nav() {
 
   return (
     <aside className="flex w-[60px] shrink-0 flex-col items-center border-r border-border bg-rail py-3" aria-label="Main">
-      <Link href={user.role === "viewer" ? "/projects" : "/builder"} aria-label="Nova home"
+      <Link href={user.role === "viewer" ? "/projects" : "/"} aria-label="Nova home"
         className="mb-3 flex size-9 items-center justify-center rounded-xl bg-primary text-[15px] font-bold text-primary-foreground">N</Link>
       <nav className="flex flex-1 flex-col items-center gap-1">
         {groups.map((group, index) => (
           <div key={index} className={cn("flex flex-col items-center gap-1", index > 0 && "mt-2 border-t border-border pt-3")}>
             {group.map(({ href, label, icon: Icon }) => (
-              <RailButton key={href} href={href} label={label} active={path.startsWith(href)}><Icon className="size-[18px]" /></RailButton>
+              <RailButton key={href} href={href} label={label} active={href === "/" ? path === "/" : path.startsWith(href)}><Icon className="size-[18px]" /></RailButton>
             ))}
           </div>
         ))}

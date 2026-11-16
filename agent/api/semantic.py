@@ -19,6 +19,8 @@ from pydantic import BaseModel
 from agent.api.auth import User, require_admin, require_builder
 from agent.harness.errors import NotFound
 from agent.semantic.access import tenancy_of
+from agent.dashboards import published_model, run_chart, today
+from agent.semantic.charts import ChartSpec, DashboardSpec
 from agent.semantic.client import identity_for
 from agent.semantic.describe import annotate
 from agent.semantic.model import DataModel, Dimension, Measure, Status
@@ -33,6 +35,10 @@ MAX_CSV_ROWS = 50_000
 
 class QueryBody(BaseModel):
     query: SemanticQuery
+
+
+class ChartBody(BaseModel):
+    chart: ChartSpec
 
 
 class Decision(BaseModel):
@@ -129,6 +135,18 @@ def run_query(services: Any, user: User, query: SemanticQuery) -> dict[str, Any]
 @router.post("/semantic/query")
 def query(body: QueryBody, request: Request, user: User = Depends(require_builder)) -> dict[str, Any]:
     return run_query(_services(request), user, body.query)
+
+
+@router.post("/semantic/chart")
+def chart(body: ChartBody, request: Request, user: User = Depends(require_builder)) -> dict[str, Any]:
+    """One chart, run as this person, with the query it became so it can be shown as SQL or exported.
+    A chat's answers and a workbook's tabs are drawn from this."""
+    services = _services(request)
+    identity, _ = _identity(services, user)
+    spec = DashboardSpec(title=body.chart.title, charts=[body.chart])
+    # The same model a dashboard's charts are read with, so a chart here matches it there.
+    data = run_chart(services.cube, identity, spec, body.chart.key, model=published_model(services.skills))
+    return {**data, "query": body.chart.to_query(today()).model_dump(mode="json", exclude_defaults=True)}
 
 
 @router.post("/semantic/sql")

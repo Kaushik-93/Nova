@@ -3,7 +3,7 @@
 ## Requirements
 
 Docker with Compose v2 (tested on Docker 29.1 and Compose 5.0), `make` and `openssl`.
-Give Docker at least 8 GB of memory. The current stack uses about 2.5 GB when idle.
+Give Docker at least 8 GB of memory. The stack uses about 2 GB when idle, most of it Trino.
 
 ## Common commands
 
@@ -11,6 +11,7 @@ Give Docker at least 8 GB of memory. The current stack uses about 2.5 GB when id
 |---|---|
 | `make up` | Build, start, seed and wait for healthy |
 | `make test` | Run all tests against the running stack |
+| `make test-llm` | Run the tests that call the real model (these cost money) |
 | `make logs s=trino` | Follow one service's logs |
 | `make seed` | Rebuild the demo data from scratch |
 | `make down` | Stop, keeping data |
@@ -58,6 +59,11 @@ uses that email" means the provider didn't report the email as verified, so it w
 **A source shows as failed.** Press Retry on the Sources page to profile it again. If it failed
 before its Trino catalog was created, connect it again with the same name and its password.
 
-**Someone limited to a tenant sees chart errors.** Each dataset on a multi-tenant source must output
-the tenant column. That's only enforced for dashboards built after tenancy was turned on, so
-rebuild the dashboard.
+**Someone limited to a tenant is refused a chart or an answer.** Cube refuses them any cube it can't
+limit: one whose table has no tenant column and isn't marked shared. If that table really is the same
+for every tenant, such as exchange rates, tick it under **Sources**, **Tenants**, then save. Otherwise
+the refusal is right, and the chart needs a measure from a table that has the column.
+
+**Chat answers take minutes.** Chat runs OpenAI models at `NOVA_CHAT_EFFORT=low` by default; check
+it isn't set higher in `.env`. Claude models ignore that setting and answer at their default effort.
+A question that needs many queries stops after five minutes and says so; ask something narrower.

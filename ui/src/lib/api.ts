@@ -1,4 +1,4 @@
-import type { ChartData, DashboardSpec } from "@/lib/charts";
+import type { ChartData, ChartSpec, DashboardSpec } from "@/lib/charts";
 
 export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:18000";
 
@@ -7,7 +7,7 @@ export type RunEvent = {
   at: string;
   agent: string;
   event: "model_start" | "model" | "tool_start" | "tool_end" | "tool_blocked" | "plan" | "chart_ready"
-    | "dashboard_ready" | "dashboard_updated" | "connect_step" | "profile_table";
+    | "dashboard_ready" | "dashboard_updated" | "connect_step" | "profile_table" | "result";
   step?: "catalog" | "profile" | "done";
   table?: string;
   done?: number;
@@ -26,6 +26,9 @@ export type RunEvent = {
   tokens?: number;
   tools?: string[];
   ok?: boolean;
+  index?: number;
+  chart?: ChartSpec;
+  explanation?: string;
 };
 
 export type Timing = {
@@ -209,6 +212,16 @@ export type Skill = {
 };
 export type Config = { model: string; provider: string };
 
+/** A chart run once, as the person asking, with the query it became. */
+export type ChartResult = ChartData & { query: SemanticQuery };
+export type ShownResult = { chart: ChartSpec; explanation: string; certified: boolean };
+export type ChatAnswer = { status: string; answer?: string; results?: ShownResult[]; error?: string | null };
+export type ChatTurn = { run_id: string; prompt: string; status: string; started_at: string; finished_at: string | null; result: ChatAnswer | null };
+export type ChatSummary = { thread_id: string; title: string; turns: number; updated_at: string };
+export type WorkbookTab = { id: string; name: string; position: number; chart: ChartSpec | null };
+export type Workbook = { slug: string; name: string; updated_at: string; tabs: WorkbookTab[] };
+export type WorkbookRow = { slug: string; name: string; updated_at: string; tabs: number };
+
 let renderToken: string | null = null;
 /** The renderer opens a dashboard with a short-lived token rather than a session. */
 export function setRenderToken(token: string | null) {
@@ -291,6 +304,28 @@ export const api = {
     request(`/api/skills/${slug}/proposals/${index}`, { method: "POST", body: JSON.stringify({ accept }) }),
   semanticMeta: () => request<SemanticSource[]>("/api/semantic/meta"),
   semanticQuery: (query: SemanticQuery) => request<QueryResult>("/api/semantic/query", { method: "POST", body: JSON.stringify({ query }) }),
+  semanticChart: (chart: ChartSpec) => request<ChartResult>("/api/semantic/chart", { method: "POST", body: JSON.stringify({ chart }) }),
+  ask: (prompt: string, threadId: string | null, workbookChart: ChartSpec | null = null) =>
+    request<{ run_id: string; thread_id: string }>("/api/chats", {
+      method: "POST", body: JSON.stringify({ prompt, thread_id: threadId, workbook_chart: workbookChart }),
+    }),
+  workbooks: () => request<WorkbookRow[]>("/api/workbooks"),
+  createWorkbook: (name: string | null, chart: ChartSpec | null) =>
+    request<{ slug: string }>("/api/workbooks", { method: "POST", body: JSON.stringify({ name, chart }) }),
+  workbook: (slug: string) => request<Workbook>(`/api/workbooks/${slug}`),
+  renameWorkbook: (slug: string, name: string) => request<Workbook>(`/api/workbooks/${slug}`, { method: "PATCH", body: JSON.stringify({ name }) }),
+  deleteWorkbook: (slug: string) => request(`/api/workbooks/${slug}`, { method: "DELETE" }),
+  addTab: (slug: string, chart: ChartSpec | null = null) =>
+    request<WorkbookTab>(`/api/workbooks/${slug}/tabs`, { method: "POST", body: JSON.stringify({ chart }) }),
+  saveTab: (slug: string, tabId: string, change: { name?: string; chart?: ChartSpec | null; clear?: boolean }) =>
+    request<WorkbookTab>(`/api/workbooks/${slug}/tabs/${tabId}`, { method: "PUT", body: JSON.stringify(change) }),
+  deleteTab: (slug: string, tabId: string) => request(`/api/workbooks/${slug}/tabs/${tabId}`, { method: "DELETE" }),
+  tabToDashboard: (slug: string, tabId: string, target: { project: string; sheet: string | null; sheet_name: string | null }) =>
+    request<{ project: string; sheet: string; key: string }>(`/api/workbooks/${slug}/tabs/${tabId}/to-dashboard`, {
+      method: "POST", body: JSON.stringify(target),
+    }),
+  chats: () => request<ChatSummary[]>("/api/chats"),
+  chat: (threadId: string) => request<{ thread_id: string; turns: ChatTurn[] }>(`/api/chats/${encodeURIComponent(threadId)}`),
   semanticSql: (query: SemanticQuery) => request<{ sql: string }>("/api/semantic/sql", { method: "POST", body: JSON.stringify({ query }) }),
 };
 

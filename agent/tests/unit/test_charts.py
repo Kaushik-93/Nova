@@ -135,3 +135,12 @@ def test_widths_share_the_row():
     assert widths([Slot(key="a"), Slot(key="b"), Slot(key="c")]) == [4, 4, 4]
     assert widths([Slot(key="a", width=8), Slot(key="b")]) == [8, 4]
     assert widths([Slot(key="a"), Slot(key="b"), Slot(key="c"), Slot(key="d"), Slot(key="e")]) == [3, 3, 2, 2, 2]
+
+
+def test_a_table_lists_periods_only_when_asked():
+    base = dict(key="t", title="T", viz=Viz.TABLE, measures=["c.n"], time_dimension="c.at", grain="month", periods=3)
+    windowed = ChartSpec(**base).to_query(date(2026, 11, 11))
+    by_month = ChartSpec(**base, time_axis=True).to_query(date(2026, 11, 11))
+    assert windowed.time_dimensions[0].granularity is None
+    assert by_month.time_dimensions[0].granularity == "month"
+    assert by_month.time_dimensions[0].date_range == windowed.time_dimensions[0].date_range == ["2026-08-01", "2026-10-31"]

@@ -10,7 +10,7 @@ import { api, type User } from "@/lib/api";
 import { AuthContext } from "@/lib/auth";
 
 const ADMIN_PAGES = ["/sources", "/users"];
-const BUILDER_PAGES = ["/builder", "/catalog", "/skills"];
+const BUILDER_PAGES = ["/builder", "/catalog", "/skills", "/chat", "/workbooks"];
 
 /** Works out who's signed in before showing a page, and which pages they can see. This is only
  *  for a tidy interface: the API refuses everything these checks hide. */

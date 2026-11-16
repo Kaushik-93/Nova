@@ -25,13 +25,18 @@ Runner = Callable[..., RunResult]
 
 
 class RunManager:
-    def __init__(self, pool: ConnectionPool, runner: Runner, *, max_workers: int = 2) -> None:
+    def __init__(self, pool: ConnectionPool, runner: Runner, *, chat_runner: Runner | None = None,
+                 max_workers: int = 2, chat_workers: int = 4) -> None:
         self._pool = pool
         self._runner = runner
+        self._chat_runner = chat_runner
         self._executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="nova-run")
+        # Questions get their own workers, so nobody waits behind a dashboard being built.
+        self._chat_executor = ThreadPoolExecutor(max_workers=chat_workers, thread_name_prefix="nova-chat")
 
     def close(self) -> None:
         self._executor.shutdown(wait=False, cancel_futures=True)
+        self._chat_executor.shutdown(wait=False, cancel_futures=True)
 
     def mark_abandoned(self) -> None:
         """A run can't survive its process, but its checkpoint does, so it can be resumed."""
@@ -69,6 +74,42 @@ class RunManager:
         self._executor.submit(self._execute, run_id, thread, user_id, prompt=prompt, require_approval=require_approval,
                               access=access, project_id=project_id)
         return {"run_id": run_id, "thread_id": thread}
+
+    def start_chat(self, prompt: str, *, thread_id: str | None, user_id: str, access: UserAccess | None = None,
+                   current_chart: dict[str, Any] | None = None) -> dict[str, str]:
+        """Ask a question in a conversation, or start one. With `current_chart`, it's a workbook's
+        assistant, changing the query in the person's open tab."""
+        if self._chat_runner is None:
+            raise InvalidRequest("chat isn't available")
+        if not prompt.strip():
+            raise InvalidRequest("ask a question")
+        run_id = f"run-{uuid.uuid4().hex[:12]}"
+        kind = "workbook" if current_chart is not None else "chat"
+        thread = thread_id or f"{kind}-{uuid.uuid4().hex[:12]}"
+        self._insert(run_id, thread, prompt, user_id, kind=kind)
+        self._chat_executor.submit(self._execute, run_id, thread, user_id, runner=self._chat_runner, prompt=prompt,
+                                   access=access, current_chart=current_chart)
+        return {"run_id": run_id, "thread_id": thread}
+
+    def chats(self, *, user_id: str, limit: int = 30) -> list[dict[str, Any]]:
+        """Someone's conversations, most recent first, each titled by its first question."""
+        with self._pool.connection() as conn:
+            cursor = conn.execute(
+                """SELECT thread_id, (array_agg(prompt ORDER BY started_at))[1] AS title, count(*) AS turns,
+                          max(started_at) AS updated_at
+                   FROM runs WHERE kind = 'chat' AND created_by = %s
+                   GROUP BY thread_id ORDER BY max(started_at) DESC LIMIT %s""", (user_id, limit))
+            columns = [c.name for c in cursor.description]
+            return [dict(zip(columns, row)) for row in cursor.fetchall()]
+
+    def turns(self, thread_id: str) -> list[dict[str, Any]]:
+        """A conversation's questions and answers, in order."""
+        with self._pool.connection() as conn:
+            cursor = conn.execute(
+                """SELECT run_id, prompt, status, created_by, started_at, finished_at, result
+                   FROM runs WHERE kind IN ('chat', 'workbook') AND thread_id = %s ORDER BY started_at""", (thread_id,))
+            columns = [c.name for c in cursor.description]
+            return [dict(zip(columns, row)) for row in cursor.fetchall()]
 
     def start_job(self, *, label: str, thread_id: str, user_id: str, job: Callable[[RunContext, Any], dict[str, Any]]) -> dict[str, str]:
         """Run something other than the dashboard agent, such as connecting a source, with its
@@ -113,10 +154,11 @@ class RunManager:
         with self._pool.connection() as conn:
             conn.execute("INSERT INTO run_events (run_id, event) VALUES (%s, %s)", (run_id, Jsonb(event)))
 
-    def _execute(self, run_id: str, thread_id: str, user_id: str, **options: Any) -> None:
+    def _execute(self, run_id: str, thread_id: str, user_id: str, *, runner: Runner | None = None, **options: Any) -> None:
         context = RunContext(run_id=run_id, user_id=user_id)
         try:
-            result = self._runner(context=context, thread_id=thread_id, sink=lambda e: self.record(run_id, e), **options)
+            result = (runner or self._runner)(context=context, thread_id=thread_id, sink=lambda e: self.record(run_id, e),
+                                              **options)
             status, stored = result.status.value, result.model_dump(mode="json")
         except Exception:  # a run must never die silently: the UI is waiting on it
             logger.exception("run crashed", extra={"run_id": run_id})

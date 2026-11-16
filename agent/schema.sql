@@ -157,3 +157,26 @@ ALTER TABLE dashboards ADD COLUMN IF NOT EXISTS spec jsonb;
 ALTER TABLE dashboards DROP COLUMN IF EXISTS superset_id;
 ALTER TABLE dashboards DROP COLUMN IF EXISTS embed_uuid;
 ALTER TABLE sources DROP COLUMN IF EXISTS superset_database_id;
+
+-- Workbooks: someone's own explorations of the semantic layer, one query per tab. Private to whoever
+-- made them; a tab is shared by adding it to a dashboard.
+CREATE TABLE IF NOT EXISTS workbooks (
+    id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    slug        text NOT NULL UNIQUE,
+    name        text NOT NULL,
+    created_by  text NOT NULL,
+    created_at  timestamptz NOT NULL DEFAULT now(),
+    updated_at  timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS workbook_tabs (
+    id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    workbook_id uuid NOT NULL REFERENCES workbooks ON DELETE CASCADE,
+    name        text NOT NULL,
+    position    integer NOT NULL DEFAULT 0,
+    chart       jsonb,  -- a chart spec (agent/semantic/charts.py), or null until something is chosen
+    created_at  timestamptz NOT NULL DEFAULT now(),
+    updated_at  timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS workbook_tabs_workbook_idx ON workbook_tabs (workbook_id, position);

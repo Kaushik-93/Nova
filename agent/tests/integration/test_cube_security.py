@@ -283,6 +283,22 @@ def test_the_api_refuses_what_cant_be_limited_and_exports_only_their_rows(tenant
     assert {line.split(",")[0] for line in exported.text.strip().splitlines()[1:]} == set(MINE)
 
 
+def test_a_chart_is_run_as_the_person_asking_and_comes_with_its_query(api, tenant_user, published, names):
+    invoices = names["invoices"]
+    chart = {"key": "by_tenant", "title": "Invoices by tenant", "viz": "bar", "measures": [f"{invoices}.count"],
+             "dimensions": [f"{invoices}.tenant"]}
+    mine = tenant_user.post("/api/semantic/chart", json={"chart": chart})
+    assert mine.status_code == 200, mine.text
+    body = mine.json()
+    assert {row[f"{invoices}.tenant"] for row in body["rows"]} == set(MINE)
+    assert body["annotation"]["measures"][f"{invoices}.count"]["additive"] is True
+    assert body["query"]["measures"] == [f"{invoices}.count"]
+    assert tenant_user.post("/api/semantic/sql", json={"query": body["query"]}).status_code == 200
+    assert len(api.post("/api/semantic/chart", json={"chart": chart}).json()["rows"]) > len(MINE)
+    lines = {"key": "lines", "title": "Lines", "viz": "big_number", "measures": [f"{names['lines']}.count"]}
+    assert tenant_user.post("/api/semantic/chart", json={"chart": lines}).status_code == 403
+
+
 def test_a_runs_queries_through_cube_are_audited_with_their_refusals(pool, published, names):
     from agent.harness.audit import AuditLog, RunContext
     from agent.semantic.client import AuditedCubeClient
