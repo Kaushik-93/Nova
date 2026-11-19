@@ -31,10 +31,11 @@ from agent.tools.sources import list_sources, register_source
 
 pytestmark = [pytest.mark.llm, pytest.mark.integration]
 
-SALES_PROMPT = "Show me a sales overview for the last 12 months with revenue trend, top products and revenue by region"
-THREAD = f"test-sales-{uuid.uuid4().hex[:10]}"
+OVERVIEW_PROMPT = ("Show me a rental business overview for the last 12 months with a monthly revenue trend, "
+                   "revenue by vehicle class and rentals by country")
+THREAD = f"test-overview-{uuid.uuid4().hex[:10]}"
 EDITED_TITLE = "Quarterly Business Review"
-ADMIN = CubeIdentity(sub="tester", role="admin", catalogs=["demo_shop", "demo_marketing", "demo_rental"])
+ADMIN = CubeIdentity(sub="tester", role="admin", catalogs=["demo_rental"])
 
 
 @pytest.fixture(scope="module")
@@ -85,10 +86,10 @@ def context(name: str) -> RunContext:
 
 @pytest.fixture(scope="module")
 def skills(settings, pool, model, cube):
-    """The shared demo skills, generated once if they don't have a semantic model yet."""
+    """The shared demo skill, generated once if it doesn't have a semantic model yet."""
     skill_store = SkillStore(settings.nova_skills_dir, pool)
     executor = SqlExecutor(settings.trino_url, AuditLog(pool))
-    for slug, catalog, dialect in (("demo-shop", "demo_shop", "postgres"), ("demo-marketing", "demo_marketing", "mysql")):
+    for slug, catalog, dialect in (("demo-rental", "demo_rental", "postgres"),):
         source_id = register_source(pool, slug=slug, display_name=slug, catalog=catalog, dialect=dialect)
         if skill_store.read_model(slug) is None:
             generate_skill(model=model, store=skill_store, executor=executor, cube=cube, source_id=source_id, slug=slug,
@@ -124,7 +125,7 @@ def skill_versions_before(skills):
 
 @pytest.fixture(scope="module")
 def awaiting(run, skill_versions_before):
-    return run(prompt=SALES_PROMPT, require_approval=True, name="plan")
+    return run(prompt=OVERVIEW_PROMPT, require_approval=True, name="plan")
 
 
 @pytest.fixture(scope="module")
@@ -151,7 +152,7 @@ def test_the_agent_stops_for_approval_before_building_anything(awaiting, pool):
 
 def test_the_plan_covers_what_was_asked(awaiting):
     text = json.dumps(awaiting.plan).lower()
-    assert "product" in text and "region" in text
+    assert "class" in text and "country" in text
     assert any(chart["grain"] for chart in awaiting.plan["charts"]), "a revenue trend needs a grain"
     assert all(member.count(".") == 1 for chart in awaiting.plan["charts"] for member in chart["measures"])
 
@@ -192,21 +193,23 @@ def test_the_trend_has_twelve_points_and_matches_an_independent_calculation(fini
     chart, trend = next((c, d) for c, d in charts.values() if d["row_count"] == 12 and c.viz not in KPIS)
     start, end = trend["window"]
     executor = SqlExecutor(settings.trino_url, AuditLog(pool))
-    policy = SqlPolicy(allowed_catalogs=frozenset({"demo_shop"}), max_rows=10)
+    policy = SqlPolicy(allowed_catalogs=frozenset({"demo_rental"}), max_rows=10)
 
-    def merchandise(statuses: str) -> float:
-        sql = f"""SELECT SUM(i.quantity * i.unit_price_cents) / 100.0 FROM demo_shop.shop.order_items i
-                  JOIN demo_shop.shop.orders o ON o.order_id = i.order_id
-                  JOIN demo_shop.shop.customers c ON c.customer_id = o.customer_id
-                  WHERE o.deleted_at IS NULL AND NOT c.is_test AND o.status IN ({statuses})
-                    AND o.order_ts >= TIMESTAMP '{start} 00:00:00 UTC'
-                    AND o.order_ts < TIMESTAMP '{end} 00:00:00 UTC' + INTERVAL '1' DAY"""
+    def revenue(amount: str, statuses: str) -> float:
+        """In US dollars at each month's rate, without demo tenants, void or superseded invoices."""
+        sql = f"""SELECT SUM(i.{amount} * fx.usd_per_unit) / 100.0 FROM demo_rental.rental.invoices i
+                  JOIN demo_rental.rental.tenants t ON t.tenant_id = i.tenant_id
+                  JOIN demo_rental.rental.fx_rates fx
+                    ON fx.currency = i.currency AND fx.rate_month = date_trunc('month', i.issued_on)
+                  WHERE NOT t.is_demo AND i.status IN ({statuses})
+                    AND i.issued_on BETWEEN DATE '{start}' AND DATE '{end}'"""
         return float(executor.run(sql, policy=policy, context=context("check"), budget=RunBudget(BudgetLimits())).rows[0][0])
 
     total = sum(float(row[chart.measures[0]]) for row in trend["rows"])
-    # The model may reasonably decide which statuses count as a sale; the arithmetic and traps are fixed here.
-    candidates = [merchandise("'delivered', 'refunded'"), merchandise("'delivered', 'refunded', 'shipped', 'paid'"),
-                  merchandise("'delivered', 'shipped', 'paid'"), merchandise("'delivered'")]
+    # The model may reasonably decide whether revenue is before tax and whether unpaid invoices count;
+    # the currency conversion and the traps are fixed here.
+    candidates = [revenue(amount, statuses) for amount in ("subtotal_cents", "total_cents")
+                  for statuses in ("'paid', 'open', 'overdue'", "'paid'")]
     assert any(total == pytest.approx(candidate, rel=1e-6) for candidate in candidates), (total, candidates)
 
 
@@ -244,7 +247,7 @@ def test_it_reused_the_skill_instead_of_profiling_again(finished, skills, skill_
 @pytest.fixture(scope="module")
 def followed_up(run, finished, pool):
     before, _ = load_spec(pool, finished.dashboard_slug)
-    return {chart.key for chart in before.charts}, run(prompt="Add a chart of revenue by sales channel to this dashboard.",
+    return {chart.key for chart in before.charts}, run(prompt="Add a chart of rentals by booking channel to this dashboard.",
                                                         name="followup")
 
 
@@ -259,13 +262,13 @@ def test_a_follow_up_adds_to_what_was_there(finished, followed_up, pool, cube):
     spec, charts = charts_of(pool, cube, finished.dashboard_slug)
     after = {chart.key for chart in spec.charts}
     assert before < after, "existing charts stay, and one is added"
-    assert any(charts[key][1]["row_count"] == 3 for key in after - before), "web, mobile_app and marketplace"
+    assert any(charts[key][1]["row_count"] == 5 for key in after - before), "web, mobile_app, counter, broker, corporate"
 
 
 # --- Budgets -------------------------------------------------------------------
 
 def test_a_spent_budget_stops_the_run_gracefully(run):
-    result = run(f"test-budget-{uuid.uuid4().hex[:8]}", prompt=SALES_PROMPT, name="budget", overrides={"nova_max_steps": 3})
+    result = run(f"test-budget-{uuid.uuid4().hex[:8]}", prompt=OVERVIEW_PROMPT, name="budget", overrides={"nova_max_steps": 3})
     assert result.status is RunStatus.PARTIAL
     assert "steps" in result.error
     assert result.usage["steps"] == 3

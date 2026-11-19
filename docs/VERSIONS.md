@@ -12,14 +12,13 @@ registry, rather than from memory.
 | Cube | `cubejs/cube:v1.8.13` | Released 2026-10-25, the newest release at least two weeks old on 2026-11-09. Node 24. Checked in the image's source: `queryRewrite` runs for REST `load` and `sql` and for the SQL API (`sqlApiLoad`), after Cube's own access policies; `checkAuth(req, token)` sets `req.securityContext`; a `.yml` model containing `{{`, `}}`, `{%` or `%}` anywhere is rendered as Jinja; every `sql` field is a Python f-string. |
 | Dex | `ghcr.io/dexidp/dex:v2.46.1` | A real OpenID Connect provider, used only by the tests. |
 | Postgres | `postgres:17.11-alpine` | Metadata and demo source. |
-| MySQL | `mysql:8.4.13` | LTS line; demo source. |
 | Python (tools) | `python:3.13-slim` | Seed job and test runner. |
 
 ## Python
 
 | Package | Version | Used by |
 |---|---|---|
-| pymysql | 1.2.3 | tools, agent |
+| pymysql | 1.2.3 | agent |
 | trino | 0.340.0 | tools, agent |
 | httpx | 0.28.1 | tools |
 | psycopg[binary] | 3.3.8 | tools, agent |

@@ -161,7 +161,7 @@ def test_a_crashing_run_is_reported_not_lost(client, fake):
 
 def test_sources_list_their_skills_and_no_credentials(client):
     sources = client.get("/api/sources").json()
-    assert {source["slug"] for source in sources} >= {"demo-shop"}
+    assert {source["slug"] for source in sources} >= {"demo-rental"}
     assert "password" not in json.dumps(sources).lower()
 
 

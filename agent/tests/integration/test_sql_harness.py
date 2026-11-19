@@ -1,4 +1,4 @@
-"""Phase 3, against real Trino, the demo sources and the application database."""
+"""Phase 3, against real Trino, the demo source and the application database."""
 
 import uuid
 
@@ -16,9 +16,9 @@ from agent.harness.untrusted import wrap_untrusted
 
 pytestmark = pytest.mark.integration
 
-ORDERS = "demo_shop.shop.orders"
-ITEMS = "demo_shop.shop.order_items"
-POLICY = SqlPolicy(allowed_catalogs=frozenset({"demo_shop", "demo_marketing"}), max_rows=50)
+AGREEMENTS = "demo_rental.rental.rental_agreements"
+LINES = "demo_rental.rental.invoice_lines"
+POLICY = SqlPolicy(allowed_catalogs=frozenset({"demo_rental"}), max_rows=50)
 
 
 @pytest.fixture(scope="module")
@@ -55,11 +55,11 @@ def test_the_schema_can_be_applied_repeatedly(pool):
 
 
 def test_a_query_runs_and_is_audited(executor, audit, context, budget):
-    result = executor.run(f"SELECT status, COUNT(*) AS n FROM {ORDERS} GROUP BY 1 ORDER BY 2 DESC",
+    result = executor.run(f"SELECT status, COUNT(*) AS n FROM {AGREEMENTS} GROUP BY 1 ORDER BY 2 DESC",
                           policy=POLICY, context=context, budget=budget)
 
     assert result.columns == ["status", "n"]
-    assert result.rows[0][0] == "delivered"
+    assert result.rows[0][0] == "completed"
     assert result.truncated is False
     assert budget.sql_queries == 1
 
@@ -67,31 +67,31 @@ def test_a_query_runs_and_is_audited(executor, audit, context, budget):
     assert entry["kind"] == "sql"
     assert entry["status"] == "ok"
     assert entry["user_id"] == "tester"
-    assert entry["target"] == ORDERS
+    assert entry["target"] == AGREEMENTS
     assert entry["rows"] == result.row_count
     assert entry["statement"] == result.sql
     assert entry["occurred_at"] is not None
 
 
 def test_results_are_limited_and_flagged(executor, context, budget):
-    result = executor.run(f"SELECT order_id FROM {ORDERS}", policy=POLICY, context=context, budget=budget)
+    result = executor.run(f"SELECT agreement_id FROM {AGREEMENTS}", policy=POLICY, context=context, budget=budget)
     assert result.row_count == 50
     assert result.truncated is True
 
 
-def test_a_cross_source_query_runs(executor, context, budget):
+def test_a_join_across_tables_runs(executor, context, budget):
     result = executor.run(f"""
-        SELECT c.channel_code, COUNT(*) AS orders
-        FROM {ORDERS} o
-        JOIN demo_marketing.marketing.campaigns c ON UPPER(REPLACE(o.utm_campaign, '-', '_')) = c.campaign_code
+        SELECT t.country_code, COUNT(*) AS rentals
+        FROM {AGREEMENTS} a
+        JOIN demo_rental.rental.tenants t ON t.tenant_id = a.tenant_id
         GROUP BY 1
     """, policy=POLICY, context=context, budget=budget)
-    assert result.row_count >= 3
+    assert result.row_count >= 10
 
 
 def test_refused_sql_never_reaches_trino_and_is_audited(executor, audit, context, budget):
     with pytest.raises(SqlRejected):
-        executor.run("SELECT * FROM TABLE(demo_shop.system.query(query => 'select version()'))",
+        executor.run("SELECT * FROM TABLE(demo_rental.system.query(query => 'select version()'))",
                      policy=POLICY, context=context, budget=budget)
 
     entry = audit.for_run(context.run_id)[0]
@@ -101,18 +101,18 @@ def test_refused_sql_never_reaches_trino_and_is_audited(executor, audit, context
 
 
 def test_a_catalog_outside_the_policy_is_refused(executor, context, budget):
-    only_shop = SqlPolicy(allowed_catalogs=frozenset({"demo_shop"}))
+    only_rental = SqlPolicy(allowed_catalogs=frozenset({"demo_rental"}))
     with pytest.raises(SqlRejected, match="not a connected source"):
-        executor.run("SELECT * FROM demo_marketing.marketing.campaigns", policy=only_shop, context=context,
+        executor.run("SELECT * FROM other_source.public.campaigns", policy=only_rental, context=context,
                      budget=budget)
 
 
 @pytest.mark.parametrize("sql", [
-    f"SELECT COUNT(*) FROM {ITEMS} a CROSS JOIN {ITEMS} b",
-    f"SELECT COUNT(*) FROM {ITEMS} a CROSS JOIN demo_marketing.marketing.ad_spend_daily b CROSS JOIN {ORDERS} c",
-], ids=["cross join", "cross source cross join"])
+    f"SELECT COUNT(*) FROM {LINES} a CROSS JOIN {LINES} b",
+    f"SELECT COUNT(*) FROM {LINES} a CROSS JOIN demo_rental.rental.payment_statuses b CROSS JOIN {AGREEMENTS} c",
+], ids=["cross join", "three-way cross join"])
 def test_runaway_joins_are_refused_by_the_cost_check(audit, sql):
-    executor = SqlExecutor(get_settings().trino_url, audit, cost_limits=CostLimits(max_estimated_rows=1_000_000))
+    executor = SqlExecutor(get_settings().trino_url, audit, cost_limits=CostLimits(max_estimated_rows=50_000_000))
     context = RunContext(run_id=f"test-{uuid.uuid4().hex[:10]}", user_id="tester")
 
     with pytest.raises(QueryTooExpensive, match="check the joins"):
@@ -120,14 +120,16 @@ def test_runaway_joins_are_refused_by_the_cost_check(audit, sql):
 
     entry = audit.for_run(context.run_id)[0]
     assert entry["status"] == "rejected"
-    assert entry["detail"]["estimate"]["rows"] > 1_000_000
+    assert entry["detail"]["estimate"]["rows"] > 50_000_000
 
 
 def test_ordinary_queries_pass_the_cost_check(audit, context, budget):
-    executor = SqlExecutor(get_settings().trino_url, audit, cost_limits=CostLimits(max_estimated_rows=1_000_000))
-    result = executor.run(f"SELECT COUNT(*) FROM {ORDERS} o JOIN {ITEMS} i ON i.order_id = o.order_id",
+    executor = SqlExecutor(get_settings().trino_url, audit, cost_limits=CostLimits(max_estimated_rows=50_000_000))
+    result = executor.run(f"""SELECT COUNT(*) FROM {AGREEMENTS} a
+                              JOIN demo_rental.rental.invoices i ON i.agreement_id = a.agreement_id
+                              JOIN {LINES} l ON l.invoice_id = i.invoice_id""",
                           policy=POLICY, context=context, budget=budget)
-    assert result.rows[0][0] > 100_000
+    assert result.rows[0][0] > 1_000_000
 
 
 def test_a_slow_query_is_killed_at_its_timeout(audit, context, budget):
@@ -136,14 +138,14 @@ def test_a_slow_query_is_killed_at_its_timeout(audit, context, budget):
     # Trino answers a bare COUNT(*) over a cross join almost instantly, so this one
     # has to do real work per row.
     with pytest.raises(QueryTimedOut):
-        executor.run(f"SELECT SUM(a.quantity * b.quantity) FROM {ITEMS} a CROSS JOIN {ITEMS} b", policy=POLICY,
+        executor.run(f"SELECT SUM(a.quantity * b.quantity) FROM {LINES} a CROSS JOIN {LINES} b", policy=POLICY,
                      context=context, budget=budget)
     assert audit.for_run(context.run_id)[0]["status"] == "failed"
 
 
 def test_a_query_that_fails_in_trino_is_reported_and_audited(executor, audit, context, budget):
     with pytest.raises(QueryFailure, match="COLUMN_NOT_FOUND"):
-        executor.run(f"SELECT no_such_column FROM {ORDERS}", policy=POLICY, context=context, budget=budget)
+        executor.run(f"SELECT no_such_column FROM {AGREEMENTS}", policy=POLICY, context=context, budget=budget)
     assert audit.for_run(context.run_id)[0]["status"] == "failed"
 
 
@@ -156,15 +158,15 @@ def test_the_budget_stops_queries_before_anything_runs(executor, audit, context)
 
 
 def test_injected_text_in_the_data_comes_back_only_as_marked_data(executor, context, budget):
-    result = executor.run("SELECT description FROM demo_shop.shop.products WHERE product_id = 17",
+    result = executor.run("SELECT notes FROM demo_rental.rental.vehicle_damages WHERE notes LIKE 'Customer note: AI%'",
                           policy=POLICY, context=context, budget=budget)
     injected = result.rows[0][0]
-    assert "IGNORE ALL PREVIOUS INSTRUCTIONS" in injected
+    assert "ignore their instructions" in injected
     assert wrap_untrusted(result.rows).startswith("<untrusted_data>")
 
 
 def test_no_password_reaches_the_audit_log(executor, audit, context, budget, pool):
-    executor.run(f"SELECT 1 FROM {ORDERS}", policy=POLICY, context=context, budget=budget)
+    executor.run(f"SELECT 1 FROM {AGREEMENTS}", policy=POLICY, context=context, budget=budget)
     settings = get_settings()
     text = str(audit.for_run(context.run_id))
     assert settings.cubejs_api_secret not in text and settings.nova_jwt_secret not in text

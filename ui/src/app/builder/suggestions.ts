@@ -6,13 +6,8 @@ export const SUGGESTIONS: Record<string, { title: string; prompt: string }[]> = 
   }, {
     title: "Vehicle damage and repair costs",
     prompt: "Show vehicle damage over the last 12 months: incidents, repair costs and what insurance recovered, with severity and damage type. I want to filter by tenant name.",
-  }],
-  "demo-shop": [{
-    title: "Sales overview",
-    prompt: "Show me a sales overview for the last 12 months with revenue trend, top products and revenue by region",
-  }],
-  "demo-marketing": [{
-    title: "Marketing spend",
-    prompt: "Show marketing spend for the last 12 months by channel and campaign, with clicks and conversions.",
+  }, {
+    title: "Bookings and cash collected",
+    prompt: "Show reservations, how many became rentals, and the money actually collected for the last 12 months, by month and booking channel. I want to filter by tenant name.",
   }],
 };

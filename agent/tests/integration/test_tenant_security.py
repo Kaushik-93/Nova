@@ -32,7 +32,8 @@ TENANTS = f"{CATALOG}.rental.tenants"
 RENTAL = Source(id="rental", slug="demo-rental", display_name="Rental", trino_catalog=CATALOG, dialect="postgres",
                 tenant_column="tenant_id", tenant_table="rental.tenants", tenant_label_column="tenant_name",
                 shared_tables=["rental.fx_rates"])
-SHOP = Source(id="shop", slug="demo-shop", display_name="Shop", trino_catalog="demo_shop", dialect="postgres")
+# A second, single-tenant source the person can read. Nothing in it is queried.
+OTHER = Source(id="other", slug="other", display_name="Other", trino_catalog="src_other", dialect="postgres")
 
 
 def direct(sql: str, *params) -> list[tuple]:
@@ -88,7 +89,7 @@ def tenants():
 
 @pytest.fixture(scope="module")
 def policy(store, tenants):
-    return build_policy([RENTAL, SHOP], access_to(tenants[0]), store)
+    return build_policy([RENTAL, OTHER], access_to(tenants[0]), store)
 
 
 @pytest.fixture
@@ -143,7 +144,7 @@ def test_a_table_that_cant_be_limited_is_refused(query):
 
 @pytest.mark.parametrize("sql", [
     f"SELECT table_name FROM {CATALOG}.information_schema.tables",
-    "SELECT COUNT(*) FROM demo_shop.shop.orders",
+    "SELECT COUNT(*) FROM src_other.public.orders",
     f"SELECT * FROM TABLE({CATALOG}.system.query(query => 'SELECT * FROM rental.tenants'))",
 ])
 def test_ways_around_the_scope_are_refused(query, sql):

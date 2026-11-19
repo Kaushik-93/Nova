@@ -63,6 +63,7 @@ whenever the stack is seeded. See `infra/seed/README.md`.
 `demo_shop` and `demo_marketing` are static Trino catalogs rather than being created
 when a user connects the source. Phase 1 needs them to prove the stack works. The
 connect flow in Phase 6 reuses a catalog that already points at the same source.
+Since D-067 the only demo catalog is `demo_rental`.
 
 ## D-008: Tests and seeding run in a container
 
@@ -463,3 +464,15 @@ shown read-only: the SQL API's own pushdown path hasn't been checked against `qu
 A workbook's assistant is a chat run of kind `workbook` that's given the open tab's query, and a
 person chooses to use its answer in the tab. A table lists a row per period only when `time_axis` is
 set, which is how a tab's Results view shows a query grouped by month.
+
+## D-067: The demo is one production-sized rental platform
+
+The shop and marketing demos are gone, and the MySQL container with them. The rental platform was
+rebuilt to look like a production database: about five years, 60 tenants and 10.8 million rows. It
+has the mess real ones have: integer keys on the old tables and UUIDs on the new ones, audit columns,
+numeric status codes, a legacy migration, and rows that arrive late or were corrected. One source
+with that much variety tests the profiler and the agents better than three small, tidy ones, and its
+size shows what is slow. It is still generated per tenant-day (D-006). Rows are streamed into
+COPY and the keys are added after the load, so seeding takes about two minutes and the seed job's
+memory stays flat. MySQL is still a supported source type, but nothing tests it against a real
+server any more.

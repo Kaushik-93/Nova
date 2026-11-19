@@ -3,17 +3,18 @@
 ## Requirements
 
 Docker with Compose v2 (tested on Docker 29.1 and Compose 5.0), `make` and `openssl`.
-Give Docker at least 8 GB of memory. The stack uses about 2 GB when idle, most of it Trino.
+Give Docker at least 8 GB of memory and 10 GB of disk. The stack uses about 2 GB of memory when idle, most of
+it Trino, and the demo database takes about 2.5 GB of disk.
 
 ## Common commands
 
 | Command | What it does |
 |---|---|
-| `make up` | Build, start, seed and wait for healthy |
+| `make up` | Build, start, seed and wait for healthy (the first seed takes about two minutes) |
 | `make test` | Run all tests against the running stack |
 | `make test-llm` | Run the tests that call the real model (these cost money) |
 | `make logs s=trino` | Follow one service's logs |
-| `make seed` | Rebuild the demo data from scratch |
+| `make seed` | Rebuild the demo data from scratch, about two minutes |
 | `make down` | Stop, keeping data |
 | `make reset` | Stop and delete all data |
 
@@ -42,7 +43,7 @@ passwords. Run `make reset`, then `make up`.
 **"The last 12 months" looks short.** Demo data stops on the day it was seeded. Run
 `make seed` to bring it up to yesterday. Closed periods keep the same numbers.
 
-**A test left a schema change behind.** `make seed` drops and rebuilds both sources.
+**A test left a schema change behind.** `make seed` drops and rebuilds the demo source.
 
 **Nobody can sign in.** The first administrator is created from `NOVA_ADMIN_EMAIL` and
 `NOVA_ADMIN_PASSWORD` when the API starts. It's only created once, so changing `.env` afterwards

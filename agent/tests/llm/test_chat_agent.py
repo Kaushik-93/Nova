@@ -23,7 +23,7 @@ pytestmark = [pytest.mark.llm, pytest.mark.integration]
 
 THREAD = f"chat-test-{uuid.uuid4().hex[:10]}"
 QUESTION = "How many rental agreements did each vehicle class have over the last 12 months?"
-ADMIN = CubeIdentity(sub="tester", role="admin", catalogs=["demo_shop", "demo_marketing", "demo_rental"])
+ADMIN = CubeIdentity(sub="tester", role="admin", catalogs=["demo_rental"])
 
 
 @pytest.fixture(scope="module")

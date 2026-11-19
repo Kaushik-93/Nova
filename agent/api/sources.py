@@ -28,11 +28,9 @@ router = APIRouter(prefix="/api/sources", tags=["sources"])
 
 DEMOS = {
     "demo-rental": {"name": "Rental platform", "kind": "postgres", "host": "demo-postgres", "port": 5432, "database": "rental",
-                    "catalog": "demo_rental", "description": "Multi-tenant vehicle rental: fleets, agreements, invoices and damages"},
-    "demo-shop": {"name": "Demo shop", "kind": "postgres", "host": "demo-postgres", "port": 5432, "database": "shop",
-                  "catalog": "demo_shop", "description": "E-commerce: orders, customers, products and refunds"},
-    "demo-marketing": {"name": "Demo marketing", "kind": "mysql", "host": "demo-mysql", "port": 3306, "database": "marketing",
-                       "catalog": "demo_marketing", "description": "Campaigns and ad spend"},
+                    "catalog": "demo_rental",
+                    "description": "Multi-tenant vehicle rental over five years: reservations, fleets, rentals, invoices, "
+                                   "payments, damages and maintenance"},
 }
 PUBLIC_FIELDS = {"slug", "display_name", "dialect", "status"}
 PROFILE_LIMITS = BudgetLimits(max_steps=80, max_tokens=800_000, max_wall_seconds=1800, max_sql_queries=1500)

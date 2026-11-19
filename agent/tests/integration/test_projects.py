@@ -209,7 +209,7 @@ def test_a_shared_project_hides_sheets_someone_cant_read(admin, people, workspac
     project, sheet = workspace
     reader = people("viewer", access=GRANTED)
     slug = project(admin)["slug"]
-    readable, hidden = sheet(slug, "a@b.c", catalogs=(CATALOG,)), sheet(slug, "a@b.c", catalogs=("demo_shop",))
+    readable, hidden = sheet(slug, "a@b.c", catalogs=(CATALOG,)), sheet(slug, "a@b.c", catalogs=("src_other",))
     admin.patch(f"/api/projects/{slug}", json={"shared": True})
     assert [entry["slug"] for entry in reader.get(f"/api/projects/{slug}").json()["sheets"]] == [readable]
     assert reader.get(f"/api/dashboards/{hidden}/embed").status_code == 404
@@ -220,7 +220,7 @@ def test_a_sheet_spanning_sources_needs_all_of_them(admin, people, workspace):
     project, sheet = workspace
     reader = people("viewer", access=GRANTED)
     slug = project(admin)["slug"]
-    both = sheet(slug, "a@b.c", catalogs=(CATALOG, "demo_shop"))
+    both = sheet(slug, "a@b.c", catalogs=(CATALOG, "src_other"))
     sheet(slug, "a@b.c")
     admin.patch(f"/api/projects/{slug}", json={"shared": True})
     assert both not in [entry["slug"] for entry in reader.get(f"/api/projects/{slug}").json()["sheets"]]

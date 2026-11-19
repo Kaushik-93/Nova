@@ -20,7 +20,7 @@ pytestmark = pytest.mark.integration
 
 
 def body(name: str, **changes) -> dict:
-    return {"name": name, "kind": "postgres", "host": "demo-postgres", "port": 5432, "database": "shop", "username": "nova_ro",
+    return {"name": name, "kind": "postgres", "host": "demo-postgres", "port": 5432, "database": "rental", "username": "nova_ro",
             "password": os.environ["DEMO_RO_PASSWORD"]} | changes
 
 
@@ -46,7 +46,7 @@ def connected(client):
     context = RunContext(run_id="test-connect", user_id="tester")
 
     def stand_in(*, source, context, sink):
-        sink({"event": "profile_table", "agent": "profiler", "table": "shop.orders", "done": 1, "total": 1})
+        sink({"event": "profile_table", "agent": "profiler", "table": "rental.rental_agreements", "done": 1, "total": 1})
         profiled.append(source.slug)
 
     with mock.patch.object(services, "profile_source", stand_in):
@@ -76,22 +76,9 @@ def test_a_read_only_login_is_recognised(client):
 
 
 def test_a_login_that_can_write_gets_a_warning(client):
-    response = client.post("/api/sources/test", json=body("x", username="shop_owner", password=os.environ["DEMO_OWNER_PASSWORD"]))
+    response = client.post("/api/sources/test", json=body("x", username="rental_owner", password=os.environ["DEMO_OWNER_PASSWORD"]))
     assert response.status_code == 200, response.text
     assert response.json()["read_only"] is False and response.json()["warning"]
-
-
-def test_mysql_read_only_is_recognised_too(client):
-    response = client.post("/api/sources/test", json=body("x", kind="mysql", host="demo-mysql", port=3306, database="marketing"))
-    assert response.status_code == 200, response.text
-    assert response.json()["read_only"] is True
-
-
-def test_a_mysql_login_that_can_write_gets_a_warning(client):
-    response = client.post("/api/sources/test", json=body("x", kind="mysql", host="demo-mysql", port=3306, database="marketing",
-                                                          username="root", password=os.environ["DEMO_OWNER_PASSWORD"]))
-    assert response.status_code == 200, response.text
-    assert response.json()["read_only"] is False
 
 
 def test_a_wrong_password_is_a_clear_error_that_doesnt_repeat_it(client):
@@ -110,8 +97,9 @@ def test_nothing_is_kept_after_a_failed_connection(client):
 def test_a_connected_source_reads_through_its_own_trino_catalog(client, connected):
     services = client.app.state.services
     context = RunContext(run_id="test-connect", user_id="tester")
-    rows = services.executor.run_internal(f"SELECT COUNT(*) FROM {connected['catalog']}.shop.regions", context=context, purpose="test")
-    assert rows[0][0] == 8
+    rows = services.executor.run_internal(f"SELECT COUNT(*) FROM {connected['catalog']}.rental.payment_statuses", context=context,
+                                          purpose="test")
+    assert rows[0][0] == 6
 
 
 def test_the_catalog_definition_holds_no_password(client, connected):

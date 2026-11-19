@@ -10,7 +10,7 @@ env: ## Create .env with generated secrets (keeps an existing one)
 	@sh infra/scripts/init-env.sh
 
 up: env ## Build and start the whole stack, seeded, and wait until it is healthy
-	$(COMPOSE) up -d --build --wait --wait-timeout 600
+	$(COMPOSE) up -d --build --wait --wait-timeout 1200
 	@. ./.env; \
 	  echo; \
 	  echo "Nova is up."; \
@@ -29,7 +29,7 @@ logs: ## Follow logs (make logs s=cube for one service)
 ps: ## Show service status
 	$(COMPOSE) ps -a
 
-seed: env ## Rebuild the demo data from scratch
+seed: env ## Rebuild the rental demo data from scratch (a few minutes)
 	$(COMPOSE) run --rm --build seed python -m seed.load --force
 
 test: up ## Run all tests against the running stack

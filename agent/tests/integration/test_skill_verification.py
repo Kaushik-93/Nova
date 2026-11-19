@@ -22,44 +22,46 @@ from agent.tools.profiler import ColumnProfile, Profiler, SourceProfile, TablePr
 
 pytestmark = pytest.mark.integration
 
-CATALOG = "demo_shop"
-ORDERS, ITEMS, CUSTOMERS = "demo_shop__orders", "demo_shop__order_items", "demo_shop__customers"
+CATALOG = "demo_rental"
+AGREEMENTS, INVOICES, CUSTOMERS = "demo_rental__agreements", "demo_rental__invoices", "demo_rental__customers"
 
 
-def orders(**overrides) -> Cube:
+def agreements(**overrides) -> Cube:
     values = dict(
-        name=ORDERS, title="Orders", sql="SELECT o.* FROM demo_shop.shop.orders o WHERE o.deleted_at IS NULL",
+        name=AGREEMENTS, title="Rental agreements",
+        sql="SELECT a.* FROM demo_rental.rental.rental_agreements a WHERE a.deleted_at IS NULL",
         joins=[Join(name=CUSTOMERS, relationship="many_to_one", sql=f"{{CUBE}}.customer_id = {{{CUSTOMERS}}}.customer_id")],
-        dimensions=[Dimension(name="order_id", sql="{CUBE}.order_id", type="number", primary_key=True),
+        dimensions=[Dimension(name="agreement_id", sql="{CUBE}.agreement_id", type="number", primary_key=True),
                     Dimension(name="status", sql="{CUBE}.status", type="string"),
-                    Dimension(name="ordered_at", sql="{CUBE}.order_ts", type="time")],
+                    Dimension(name="started_at", sql="{CUBE}.start_ts", type="time")],
         measures=[Measure(name="count", type="count", filters=[Filter(sql="{CUBE}.status <> 'cancelled'")]),
-                  Measure(name="tax", type="sum", sql="{CUBE}.tax_cents / 100.0", format="currency")])
+                  Measure(name="rate", type="sum", sql="{CUBE}.daily_rate_cents / 100.0", format="currency")])
     return Cube(**(values | overrides))
 
 
-def items(**overrides) -> Cube:
+def invoices(**overrides) -> Cube:
     values = dict(
-        name=ITEMS, sql_table="demo_shop.shop.order_items",
-        joins=[Join(name=ORDERS, relationship="many_to_one", sql=f"{{CUBE}}.order_id = {{{ORDERS}}}.order_id")],
-        dimensions=[Dimension(name="order_item_id", sql="{CUBE}.order_item_id", type="number", primary_key=True)],
-        measures=[Measure(name="revenue", type="sum", sql="{CUBE}.quantity * {CUBE}.unit_price_cents / 100.0")])
+        name=INVOICES, sql_table="demo_rental.rental.invoices",
+        joins=[Join(name=AGREEMENTS, relationship="many_to_one",
+                    sql=f"{{CUBE}}.agreement_id = {{{AGREEMENTS}}}.agreement_id")],
+        dimensions=[Dimension(name="invoice_id", sql="{CUBE}.invoice_id", type="number", primary_key=True)],
+        measures=[Measure(name="revenue", type="sum", sql="{CUBE}.subtotal_cents / 100.0")])
     return Cube(**(values | overrides))
 
 
 def customers() -> Cube:
-    return Cube(name=CUSTOMERS, sql_table="demo_shop.shop.customers",
+    return Cube(name=CUSTOMERS, sql_table="demo_rental.rental.customers",
                 dimensions=[Dimension(name="customer_id", sql="{CUBE}.customer_id", type="number", primary_key=True),
-                            Dimension(name="region_id", sql="{CUBE}.region_id", type="number")],
+                            Dimension(name="tenant_id", sql="{CUBE}.tenant_id", type="number")],
                 measures=[Measure(name="count", type="count")])
 
 
-GOOD_EXAMPLE = Example(question="How many orders by status?",
-                       query=SemanticQuery(measures=[f"{ORDERS}.count"], dimensions=[f"{ORDERS}.status"]))
+GOOD_EXAMPLE = Example(question="How many rentals by status?",
+                       query=SemanticQuery(measures=[f"{AGREEMENTS}.count"], dimensions=[f"{AGREEMENTS}.status"]))
 
 
 def model(*cubes: Cube) -> DataModel:
-    return DataModel(cubes=list(cubes) or [orders(), items(), customers()])
+    return DataModel(cubes=list(cubes) or [agreements(), invoices(), customers()])
 
 
 @pytest.fixture(scope="module")
@@ -88,7 +90,7 @@ def profile(executor):
     """The real table layout, read live. Skills aren't in the repo, so these can't rely on one."""
     context = RunContext(run_id=f"test-{uuid.uuid4().hex[:10]}", user_id="tester")
     shape = Profiler(executor, context=context, budget=RunBudget(BudgetLimits())).read_shape(CATALOG)
-    return SourceProfile(source_slug="demo-shop", catalog=CATALOG, dialect="postgres", fingerprint="f",
+    return SourceProfile(source_slug="demo-rental", catalog=CATALOG, dialect="postgres", fingerprint="f",
                          profiled_at="2026-11-09T00:00:00Z", tables=[
                              TableProfile(schema_name=name.split(".")[0], name=name.split(".")[1],
                                           columns=[ColumnProfile(name=c, type=t, nullable=True) for c, t in cols.items()])
@@ -110,8 +112,8 @@ def reasons(report, **where) -> list[str]:
 def test_a_good_model_passes_with_real_values(verifier):
     report = verifier.verify(model(), [GOOD_EXAMPLE])
     assert report.problems == []
-    assert report.values[f"{ORDERS}.count"] > 50_000
-    assert report.values[f"{ITEMS}.revenue"] > 0
+    assert report.values[f"{AGREEMENTS}.count"] > 500_000
+    assert report.values[f"{INVOICES}.revenue"] > 0
     assert report.examples == [GOOD_EXAMPLE]
 
 
@@ -122,61 +124,65 @@ def test_the_draft_is_gone_afterwards(verifier):
 
 
 @pytest.mark.parametrize("bad, expected", [
-    (Measure(name="tax", type="sum", sql="{CUBE}.no_such_column"), "no_such_column"),
-    (Measure(name="tax", type="sum", sql="{CUBE}.tax_cents", filters=[Filter(sql="{CUBE}.status = 'nope'")]), "NULL"),
+    (Measure(name="rate", type="sum", sql="{CUBE}.no_such_column"), "no_such_column"),
+    (Measure(name="rate", type="sum", sql="{CUBE}.daily_rate_cents", filters=[Filter(sql="{CUBE}.status = 'nope'")]),
+     "NULL"),
 ], ids=["bad column", "matches nothing"])
 def test_a_bad_measure_is_caught_where_it_is(verifier, bad, expected):
     count = Measure(name="count", type="count")
-    report = verifier.verify(model(orders(measures=[count, bad]), items(), customers()), [])
-    assert f"{ORDERS}.tax" not in report.values
-    assert any(expected in reason for reason in reasons(report, cube=ORDERS, member="tax"))
+    report = verifier.verify(model(agreements(measures=[count, bad]), invoices(), customers()), [])
+    assert f"{AGREEMENTS}.rate" not in report.values
+    assert any(expected in reason for reason in reasons(report, cube=AGREEMENTS, member="rate"))
 
 
 def test_a_join_that_multiplies_rows_is_caught(verifier):
-    """Declared many-to-one, but an order has many items: every order total would be inflated."""
-    wrong = orders(joins=[Join(name=ITEMS, relationship="many_to_one", sql=f"{{CUBE}}.order_id = {{{ITEMS}}}.order_id")])
-    report = verifier.verify(model(wrong, items(joins=[]), customers()), [])
-    [reason] = reasons(report, cube=ORDERS, join=ITEMS)
+    """Declared many-to-one, but damage is invoiced separately, so a rental can have several invoices."""
+    wrong = agreements(joins=[Join(name=INVOICES, relationship="many_to_one",
+                                   sql=f"{{CUBE}}.agreement_id = {{{INVOICES}}}.agreement_id")])
+    report = verifier.verify(model(wrong, invoices(joins=[]), customers()), [])
+    [reason] = reasons(report, cube=AGREEMENTS, join=INVOICES)
     assert "turns" in reason
 
 
 def test_a_primary_key_that_isnt_unique_is_caught(verifier):
-    keyed = items(dimensions=[Dimension(name="order_id", sql="{CUBE}.order_id", type="number", primary_key=True)])
-    report = verifier.verify(model(orders(), keyed, customers()), [])
-    assert any("isn't unique" in reason for reason in reasons(report, cube=ITEMS))
+    keyed = invoices(dimensions=[Dimension(name="agreement_id", sql="{CUBE}.agreement_id", type="number",
+                                           primary_key=True)])
+    report = verifier.verify(model(agreements(), keyed, customers()), [])
+    assert any("isn't unique" in reason for reason in reasons(report, cube=INVOICES))
 
 
 def test_static_problems_stop_before_cube_sees_anything(verifier):
-    report = verifier.verify(model(orders(sql="SELECT * FROM demo_marketing.marketing.campaigns"), items(), customers()), [])
-    assert any("not a connected source" in reason for reason in reasons(report, cube=ORDERS))
+    report = verifier.verify(model(agreements(sql="SELECT * FROM other_source.public.campaigns"), invoices(),
+                                   customers()), [])
+    assert any("not a connected source" in reason for reason in reasons(report, cube=AGREEMENTS))
     assert report.values == {}
 
 
 def test_a_bad_example_is_caught_and_left_out(verifier):
-    bad = Example(question="Revenue by colour?", query=SemanticQuery(measures=[f"{ORDERS}.count"],
-                                                                     dimensions=[f"{ORDERS}.colour"]))
-    empty = Example(question="Orders with no status?", query=SemanticQuery(
-        measures=[f"{ORDERS}.count"], dimensions=[f"{ORDERS}.status"],
-        filters=[{"member": f"{ORDERS}.status", "operator": "equals", "values": ["no such status"]}]))
+    bad = Example(question="Rentals by colour?", query=SemanticQuery(measures=[f"{AGREEMENTS}.count"],
+                                                                     dimensions=[f"{AGREEMENTS}.colour"]))
+    empty = Example(question="Rentals with no status?", query=SemanticQuery(
+        measures=[f"{AGREEMENTS}.count"], dimensions=[f"{AGREEMENTS}.status"],
+        filters=[{"member": f"{AGREEMENTS}.status", "operator": "equals", "values": ["no such status"]}]))
     report = verifier.verify(model(), [GOOD_EXAMPLE, bad, empty])
     assert report.examples == [GOOD_EXAMPLE]
     assert {p.example for p in report.problems} == {bad.question, empty.question}
 
 
 def test_a_cube_without_its_tenant_column_is_caught(verifier):
-    """Pretending region is the tenant: a cube whose rows don't carry it can't be limited."""
-    verifier.tenancy = Tenancy(column="region_id")
-    narrow = orders(sql="SELECT o.order_id, o.status, o.order_ts, o.tax_cents, o.customer_id "
-                        "FROM demo_shop.shop.orders o WHERE o.deleted_at IS NULL")
-    report = verifier.verify(model(narrow, items(joins=[]), customers()), [])
-    assert any("can't be limited" in reason for reason in reasons(report, cube=ORDERS))
-    assert not reasons(report, cube=CUSTOMERS)  # its table carries region_id, so the limit works
+    """A cube whose rows don't carry the tenant column can't be limited to a tenant."""
+    verifier.tenancy = Tenancy(column="tenant_id")
+    narrow = agreements(sql="SELECT a.agreement_id, a.status, a.start_ts, a.daily_rate_cents, a.customer_id "
+                            "FROM demo_rental.rental.rental_agreements a WHERE a.deleted_at IS NULL")
+    report = verifier.verify(model(narrow, invoices(joins=[]), customers()), [])
+    assert any("can't be limited" in reason for reason in reasons(report, cube=AGREEMENTS))
+    assert not reasons(report, cube=CUSTOMERS)  # its table carries tenant_id, so the limit works
 
 
 def test_finalize_drops_what_fails_and_keeps_what_works(verifier):
-    broken = orders(measures=[Measure(name="count", type="count"), Measure(name="bad", type="sum", sql="{CUBE}.nope")])
-    final, report, dropped = finalize(verifier, model(broken, items(), customers()), [GOOD_EXAMPLE])
-    assert [m.name for m in final.cube(ORDERS).measures] == ["count"]
+    broken = agreements(measures=[Measure(name="count", type="count"), Measure(name="bad", type="sum", sql="{CUBE}.nope")])
+    final, report, dropped = finalize(verifier, model(broken, invoices(), customers()), [GOOD_EXAMPLE])
+    assert [m.name for m in final.cube(AGREEMENTS).measures] == ["count"]
     assert report.problems == [] and len(dropped) == 1
 
 
@@ -210,8 +216,9 @@ def test_submitting_a_good_skill_is_accepted(verifier):
 def test_failures_go_back_to_the_model_until_the_limit(verifier):
     submission = Submission()
     tool = make_submit_skill(submission, verifier=verifier, reviewed=None)
-    broken = draft(orders(measures=[Measure(name="count", type="count"), Measure(name="bad", type="sum", sql="{CUBE}.nope")]),
-                   items(), customers())
+    broken = draft(agreements(measures=[Measure(name="count", type="count"),
+                                        Measure(name="bad", type="sum", sql="{CUBE}.nope")]),
+                   invoices(), customers())
     first, second, third = submit(tool, broken), submit(tool, broken), submit(tool, broken)
     assert "Not accepted" in first and "bad" in first
     assert "Not accepted" in second
@@ -220,6 +227,7 @@ def test_failures_go_back_to_the_model_until_the_limit(verifier):
 
 
 def test_a_draft_cant_mark_its_own_definitions_reviewed():
-    sneaky = orders(measures=[Measure(name="count", type="count", meta=MemberMeta(status=Status.REVIEWED, reviewed_by="cfo"))])
-    member = draft(sneaky).model().cube(ORDERS).member("count")
+    sneaky = agreements(measures=[Measure(name="count", type="count",
+                                          meta=MemberMeta(status=Status.REVIEWED, reviewed_by="cfo"))])
+    member = draft(sneaky).model().cube(AGREEMENTS).member("count")
     assert (member.meta.status, member.meta.reviewed_by) == (Status.INFERRED, None)

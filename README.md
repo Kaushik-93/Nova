@@ -16,7 +16,9 @@ make up
 ```
 
 The first run takes a few minutes. It generates secrets into `.env`, builds images,
-seeds the demo data and waits for everything to be healthy.
+seeds the demo data and waits for everything to be healthy. The demo is a multi-tenant vehicle
+rental platform with about five years of production-like data, 10.8 million rows with the mess real
+databases have: see `infra/seed/README.md`.
 
 | Service | URL | Login |
 |---|---|---|

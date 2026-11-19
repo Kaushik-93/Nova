@@ -120,9 +120,10 @@ def test_a_forged_session_is_refused(app):
 
 @pytest.mark.parametrize("method, path", [
     ("GET", "/api/users"), ("POST", "/api/users"), ("PATCH", "/api/users/1"), ("PUT", "/api/users/1/access"),
-    ("POST", "/api/sources"), ("POST", "/api/sources/test"), ("GET", "/api/sources/demos"), ("POST", "/api/sources/demos/demo-shop"),
-    ("POST", "/api/sources/demo-shop/profile"), ("GET", "/api/sources/demo-shop/tenancy"), ("PUT", "/api/sources/demo-shop/tenancy"),
-    ("GET", "/api/sources/demo-shop/tenants"), ("GET", "/api/skills/demo-shop"), ("POST", "/api/skills/demo-shop/approve"),
+    ("POST", "/api/sources"), ("POST", "/api/sources/test"), ("GET", "/api/sources/demos"), ("POST", "/api/sources/demos/demo-rental"),
+    ("POST", "/api/sources/demo-rental/profile"), ("GET", "/api/sources/demo-rental/tenancy"),
+    ("PUT", "/api/sources/demo-rental/tenancy"), ("GET", "/api/sources/demo-rental/tenants"), ("GET", "/api/skills/demo-rental"),
+    ("POST", "/api/skills/demo-rental/approve"),
 ])
 def test_administration_is_for_administrators(make_user, method, path):
     analyst = make_user("analyst")
@@ -195,17 +196,29 @@ def test_a_new_user_sees_no_sources(make_user):
     assert make_user().get("/api/sources").json() == []
 
 
-def test_a_user_sees_only_their_granted_sources(admin, make_user, services):
+@pytest.fixture
+def single_tenant_source(services):
+    """A source with no tenants, removed afterwards: the agent treats every row in this table as real."""
+    slug = f"test-single-{uuid.uuid4().hex[:8]}"
+    with services.pool.connection() as conn:
+        conn.execute("INSERT INTO sources (slug, display_name, trino_catalog, dialect) VALUES (%s, 'Single', %s, 'postgres')",
+                     (slug, slug.replace("-", "_")))
+    yield slug
+    with services.pool.connection() as conn:
+        conn.execute("DELETE FROM sources WHERE slug = %s", (slug,))
+
+
+def test_a_user_sees_only_their_granted_sources(admin, make_user, single_tenant_source):
     user = make_user()
-    assert admin.put(f"/api/users/{user.user_id}/access", json=[{"source": "demo-shop"}]).status_code == 200
+    assert admin.put(f"/api/users/{user.user_id}/access", json=[{"source": single_tenant_source}]).status_code == 200
     listed = user.get("/api/sources").json()
-    assert [source["slug"] for source in listed] == ["demo-shop"]
+    assert [source["slug"] for source in listed] == [single_tenant_source]
     assert set(listed[0]) <= {"slug", "display_name", "dialect", "status", "skill"}
 
 
-def test_tenants_cant_be_granted_on_a_source_that_isnt_multi_tenant(admin, make_user):
+def test_tenants_cant_be_granted_on_a_source_that_isnt_multi_tenant(admin, make_user, single_tenant_source):
     user = make_user()
-    response = admin.put(f"/api/users/{user.user_id}/access", json=[{"source": "demo-shop", "tenant_ids": ["1"]}])
+    response = admin.put(f"/api/users/{user.user_id}/access", json=[{"source": single_tenant_source, "tenant_ids": ["1"]}])
     assert response.status_code == 400
 
 
