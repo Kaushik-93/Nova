@@ -5,6 +5,58 @@ one changes an earlier one, the later one holds. Since D-061 removed Superset, D
 D-012, D-028 and D-029 describe how Nova used to work, and D-062 replaced how D-036 works out a
 filter's reach.
 
+## Nova Lite (branch `clickhouse-lite`)
+
+Nova Lite replaces Trino, Cube, the metadata Postgres, Dex and sign-in with ClickHouse, SQLite and
+markdown skills. These decisions hold on this branch and supersede the earlier ones they touch.
+
+### L-001: ClickHouse is the only data store, and each database is a source
+There's no connecting of outside databases: put data in ClickHouse and Nova lists its databases.
+Everything after that, profiling, skills and SQL, assumes ClickHouse SQL, which keeps one dialect
+in every prompt and example.
+
+### L-002: A skill is markdown, and replaces the semantic layer
+The agents read `skills/<database>/SKILL.md` and write SQL themselves. Definitions live in the
+skill's metric SQL rather than in a compiled model, so there's no layer to keep in sync and a
+person can fix a definition by editing text. The cost: nothing enforces that two charts compute
+"revenue" the same way, beyond the skill telling the agent how.
+
+### L-003: ClickHouse enforces read-only, not Nova
+Nova queries as `nova_ro`, whose profile is `readonly=2` with constraints on time, rows read,
+result rows and memory, and which has only SELECT and SHOW grants, so `url()`, `file()` and other
+table functions are refused by the server. Nova's own check (`agent/clickhouse.py: check_sql`)
+only gives clearer messages, plus one rule the server misses: it refuses `SETTINGS`, because
+ClickHouse doesn't check a user's setting constraints on a SETTINGS clause inside a subquery
+(checked on 25.8: `SELECT * FROM (SELECT getSetting('max_execution_time') SETTINGS
+max_execution_time = 9999)` returns 9999).
+
+### L-004: No sign-in
+Every endpoint is open, so Nova Lite belongs on a trusted network. Tenancy limits went with
+sign-in: everyone sees every row.
+
+### L-005: SQLite for Nova's own data
+Runs, events, dashboards, workbooks and source status are a few small tables with frequent
+updates, which ClickHouse is poorly suited to. One SQLite file in WAL mode needs no service.
+
+### L-006: Built to work with local models
+Learning a source is a plain completion that returns markdown, with no tool calling, and Nova
+runs every SQL block in it, sending failures back for two rounds at most. Agent tools take flat
+arguments, accept a single column given as a string, and cap what they return. A follow-up starts
+a fresh agent with a short recap instead of replaying the conversation, which keeps each turn
+within a small context window, so there's no checkpointer. A dashboard agent that stops without
+calling `finish_dashboard` keeps the charts that work, and a chat answer that ran no query is sent
+back once, then marked as unchecked. Tested with `qwen3:0.6b` through Ollama: it learns a source
+and answers questions, but its skills are thin; a 7–8B model is the practical minimum for skills
+worth using.
+
+### L-007: A chart is SQL plus how to draw it
+`ChartSpec` keeps the 29 chart kinds and their shape rules, with `sql` in place of the semantic
+query: measures and dimensions name result columns, which are checked each time a chart runs.
+Rolling windows, dashboard filters and the time filter went with the semantic layer: a chart's
+window is whatever its SQL says.
+
+# Earlier decisions
+
 ## D-001: Host ports in the 1xxxx range, bound to localhost
 
 Ports 3000, 5432, 8000 and 8080 are commonly in use, so every published port is in
