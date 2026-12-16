@@ -1,0 +1,34 @@
+<!-- The user Nova queries with. Everything the agents run goes through it, so ClickHouse itself
+     refuses writes and DDL, and caps how long and how much a query may read, whatever SQL a model
+     writes. readonly=2 still lets a query lower these settings, and the constraints stop it raising
+     them past the limits. -->
+<clickhouse>
+    <profiles>
+        <nova_readonly>
+            <readonly>2</readonly>
+            <max_execution_time>30</max_execution_time>
+            <max_result_rows>100000</max_result_rows>
+            <result_overflow_mode>break</result_overflow_mode>
+            <max_rows_to_read>2000000000</max_rows_to_read>
+            <max_memory_usage>2000000000</max_memory_usage>
+            <constraints>
+                <readonly><const/></readonly>
+                <max_execution_time><max>60</max></max_execution_time>
+                <max_result_rows><max>100000</max></max_result_rows>
+                <max_rows_to_read><max>2000000000</max></max_rows_to_read>
+                <max_memory_usage><max>2000000000</max></max_memory_usage>
+            </constraints>
+        </nova_readonly>
+    </profiles>
+    <users>
+        <nova_ro>
+            <password from_env="CLICKHOUSE_RO_PASSWORD"/>
+            <profile>nova_readonly</profile>
+            <networks><ip>::/0</ip></networks>
+            <grants>
+                <query>GRANT SELECT ON *.*</query>
+                <query>GRANT SHOW ON *.*</query>
+            </grants>
+        </nova_ro>
+    </users>
+</clickhouse>

@@ -1,9 +1,9 @@
 x-agent-env: &agent-env
-  NOVA_UI_ORIGIN: ${NOVA_UI_ORIGIN}
-  TRINO_URL: ${TRINO_URL}
-  CUBE_URL: http://cube:4000
-  CUBEJS_API_SECRET: ${CUBEJS_API_SECRET:?run `make env` first}
-  DATABASE_URL: ${DATABASE_URL}
+  NOVA_UI_ORIGIN: ${NOVA_UI_ORIGIN:-http://localhost:13000}
+  CLICKHOUSE_HOST: clickhouse
+  CLICKHOUSE_PORT: "8123"
+  CLICKHOUSE_USER: nova_ro
+  CLICKHOUSE_PASSWORD: ${CLICKHOUSE_RO_PASSWORD:?run `make env` first}
   MODEL_PROVIDER: ${MODEL_PROVIDER:-anthropic}
   MODEL_NAME: ${MODEL_NAME:-claude-opus-5-5}
   NOVA_CHAT_EFFORT: ${NOVA_CHAT_EFFORT:-low}
@@ -12,212 +12,50 @@ x-agent-env: &agent-env
   OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
   OLLAMA_NUM_CTX: ${OLLAMA_NUM_CTX:-32768}
   NOVA_SKILLS_DIR: /app/skills
-  NOVA_PUBLIC_API_URL: ${NOVA_PUBLIC_API_URL}
-  NOVA_JWT_SECRET: ${NOVA_JWT_SECRET}
-  NOVA_ADMIN_EMAIL: ${NOVA_ADMIN_EMAIL}
-  NOVA_ADMIN_PASSWORD: ${NOVA_ADMIN_PASSWORD}
-  FERNET_KEY: ${FERNET_KEY}
-  DEMO_RO_PASSWORD: ${DEMO_RO_PASSWORD}
-
-x-oidc-env: &oidc-env
-  OIDC_DISCOVERY_URL: ${OIDC_DISCOVERY_URL:-}
-  OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
-  OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
-  OIDC_PROVIDER_NAME: ${OIDC_PROVIDER_NAME:-SSO}
-  OIDC_SCOPES: ${OIDC_SCOPES:-openid email profile}
-  OIDC_ALLOWED_DOMAINS: ${OIDC_ALLOWED_DOMAINS:-}
-  OIDC_ADMIN_EMAILS: ${OIDC_ADMIN_EMAILS:-}
-
-x-tools-image: &tools-image
-  image: nova-tools:dev
-  build:
-    context: .
-    dockerfile: tools/Dockerfile
-
-x-tools-env: &tools-env
-  DEMO_OWNER_PASSWORD: ${DEMO_OWNER_PASSWORD}
-  DEMO_RO_PASSWORD: ${DEMO_RO_PASSWORD}
+  NOVA_DB_PATH: /app/data/nova.db
+  NOVA_MAX_STEPS: ${NOVA_MAX_STEPS:-80}
+  NOVA_MAX_TOKENS: ${NOVA_MAX_TOKENS:-1500000}
+  NOVA_MAX_WALL_SECONDS: ${NOVA_MAX_WALL_SECONDS:-600}
+  NOVA_MAX_SQL_QUERIES: ${NOVA_MAX_SQL_QUERIES:-80}
 
 services:
-  # --- Platform ---------------------------------------------------------------
-  metadata-db:
-    image: postgres:17.11-alpine
+  # --- Data -------------------------------------------------------------------
+  clickhouse:
+    image: clickhouse/clickhouse-server:25.8
     environment:
-      POSTGRES_USER: ${METADATA_DB_USER}
-      POSTGRES_PASSWORD: ${METADATA_DB_PASSWORD}
-      POSTGRES_DB: nova
+      CLICKHOUSE_USER: default
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?run `make env` first}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+      CLICKHOUSE_RO_PASSWORD: ${CLICKHOUSE_RO_PASSWORD:?run `make env` first}
     volumes:
-      - metadata-db:/var/lib/postgresql/data
+      - ./clickhouse/users.d/nova.xml:/etc/clickhouse-server/users.d/nova.xml:ro
+      - clickhouse:/var/lib/clickhouse
     ports:
-      - "127.0.0.1:${METADATA_DB_HOST_PORT:-15432}:5432"
+      - "127.0.0.1:${CLICKHOUSE_HOST_PORT:-18123}:8123"
+    ulimits:
+      nofile: { soft: 262144, hard: 262144 }
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${METADATA_DB_USER} -d nova"]
+      test: ["CMD", "wget", "-qO-", "http://localhost:8123/ping"]
       interval: 3s
       timeout: 3s
       retries: 30
-    mem_limit: 512m
+    mem_limit: 3g
     restart: unless-stopped
 
-  # --- Demo data sources ------------------------------------------------------
-  demo-postgres:
-    image: postgres:17.11-alpine
-    # Tuned for one big bulk load: the seed creates its tables and fills them in one transaction,
-    # which with wal_level=minimal skips the write-ahead log entirely.
-    command: ["postgres", "-c", "shared_buffers=256MB", "-c", "maintenance_work_mem=256MB", "-c", "work_mem=32MB",
-              "-c", "max_wal_size=4GB", "-c", "wal_level=minimal", "-c", "max_wal_senders=0"]
-    environment:
-      POSTGRES_USER: rental_owner
-      POSTGRES_PASSWORD: ${DEMO_OWNER_PASSWORD}
-      POSTGRES_DB: rental
-    volumes:
-      - demo-postgres:/var/lib/postgresql/data
-    ports:
-      - "127.0.0.1:${DEMO_POSTGRES_HOST_PORT:-15433}:5432"
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U rental_owner -d rental"]
-      interval: 3s
-      timeout: 3s
-      retries: 30
-    shm_size: 256m
-    mem_limit: 1536m
-    restart: unless-stopped
-
+  # Loads the rental demo once; skipped when this version is already there.
   seed:
-    <<: *tools-image
+    image: nova-tools:dev
+    build:
+      context: .
+      dockerfile: tools/Dockerfile
     command: ["python", "-m", "seed.load"]
-    environment: *tools-env
+    environment:
+      CLICKHOUSE_HOST: clickhouse
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD}
     depends_on:
-      demo-postgres:
+      clickhouse:
         condition: service_healthy
     restart: "no"
-
-  # --- Query federation -------------------------------------------------------
-  trino:
-    image: trinodb/trino:484
-    entrypoint: ["/nova/entrypoint.sh"]
-    environment:
-      DEMO_RO_PASSWORD: ${DEMO_RO_PASSWORD}
-    volumes:
-      - ./trino/config.properties:/etc/trino/config.properties:ro
-      - ./trino/catalog:/nova/catalog:ro
-      - ./trino/entrypoint.sh:/nova/entrypoint.sh:ro
-      - trino-catalogs:/etc/trino/catalog
-      # Holds source credentials under secrets/. It has to be a path the image
-      # already owns: Docker only copies ownership into a new volume then.
-      - trino-data:/data/trino
-    ports:
-      - "127.0.0.1:${TRINO_HOST_PORT:-18080}:8080"
-    depends_on:
-      seed:
-        condition: service_completed_successfully
-    healthcheck:
-      test: ["CMD", "/usr/lib/trino/bin/health-check"]
-      interval: 5s
-      timeout: 5s
-      start_period: 20s
-      retries: 30
-    # The JVM heap is 80% of this limit (see jvm.config in the image).
-    mem_limit: 2g
-    restart: unless-stopped
-
-  # --- Semantic layer -----------------------------------------------------------
-  # Only Nova's API talks to Cube, with a token it signs per request, so it publishes no port.
-  cube:
-    image: cubejs/cube:v1.8.13
-    environment:
-      CUBEJS_DEV_MODE: "false"
-      CUBEJS_API_SECRET: ${CUBEJS_API_SECRET:?run `make env` first}
-      CUBEJS_DB_TYPE: trino
-      CUBEJS_DB_HOST: trino
-      CUBEJS_DB_PORT: "8080"
-      CUBEJS_DB_USER: nova-cube
-      # Models name every table as catalog.schema.table, so the session's defaults are never used.
-      CUBEJS_DB_PRESTO_CATALOG: system
-      CUBEJS_DB_NAME: runtime
-      CUBEJS_CACHE_AND_QUEUE_DRIVER: memory
-      CUBEJS_LOG_LEVEL: warn
-      CUBEJS_TELEMETRY: "false"
-      NOVA_SKILLS_DIR: /nova/skills
-    volumes:
-      - ./cube/cube.js:/cube/conf/cube.js:ro
-      - ../skills:/nova/skills:ro
-    depends_on:
-      trino:
-        condition: service_healthy
-    healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://localhost:4000/readyz').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
-      interval: 5s
-      timeout: 5s
-      start_period: 20s
-      retries: 30
-    mem_limit: 1g
-    restart: unless-stopped
-
-  # --- Test runner (only with --profile test) ---------------------------------
-  tests:
-    <<: *tools-image
-    profiles: ["test"]
-    command: ["pytest", "tests", "-q"]
-    # Runs as Trino's uid so it can write the credentials files it needs, the
-    # same way the agent will.
-    user: "1000:1000"
-    volumes:
-      - trino-data:/trino-data
-    environment:
-      <<: *tools-env
-      TRINO_URL: ${TRINO_URL}
-    depends_on:
-      trino:
-        condition: service_healthy
-      cube:
-        condition: service_healthy
-
-  agent-tests:
-    image: nova-agent:dev
-    build:
-      context: ../agent
-    profiles: ["test"]
-    command: ["pytest", "-c", "agent/pyproject.toml", "--rootdir=/app", "agent/tests", "-q"]
-    # Reaches an Ollama running on this machine; Docker Desktop has this already, Linux doesn't.
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    environment:
-      <<: *agent-env
-      DEMO_OWNER_PASSWORD: ${DEMO_OWNER_PASSWORD}
-      NOVA_ADMIN_EMAIL: test-admin@nova.local
-      NOVA_ADMIN_PASSWORD: test-admin-password
-      # A real OpenID Connect provider, so the SSO tests exercise the whole protocol.
-      OIDC_DISCOVERY_URL: http://dex:5556/dex/.well-known/openid-configuration
-      OIDC_CLIENT_ID: nova-test
-      OIDC_CLIENT_SECRET: not-a-secret-test-only
-      OIDC_PROVIDER_NAME: Test SSO
-      OIDC_ALLOWED_DOMAINS: nova.test
-      OIDC_ADMIN_EMAILS: sso-admin@nova.test
-    volumes:
-      - ../skills:/app/skills
-      - trino-data:/trino-data
-    depends_on:
-      metadata-db:
-        condition: service_healthy
-      trino:
-        condition: service_healthy
-      cube:
-        condition: service_healthy
-      dex:
-        condition: service_healthy
-
-  dex:
-    image: ghcr.io/dexidp/dex:v2.46.1
-    profiles: ["test"]
-    command: ["dex", "serve", "/etc/dex/config.yaml"]
-    volumes:
-      - ./dex/config.yaml:/etc/dex/config.yaml:ro
-    healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost:5556/dex/.well-known/openid-configuration"]
-      interval: 3s
-      timeout: 3s
-      retries: 20
-    mem_limit: 128m
 
   # --- Nova ---------------------------------------------------------------------
   agent:
@@ -228,28 +66,22 @@ services:
     # Reaches an Ollama running on this machine; Docker Desktop has this already, Linux doesn't.
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    environment:
-      <<: [*agent-env, *oidc-env]
+    environment: *agent-env
     volumes:
       - ../skills:/app/skills
-      # Trino reads the credentials of connected sources from here.
-      - trino-data:/trino-data
+      - nova-data:/app/data
     ports:
       - "127.0.0.1:${API_HOST_PORT:-18000}:8000"
     depends_on:
-      metadata-db:
-        condition: service_healthy
-      trino:
-        condition: service_healthy
-      cube:
-        condition: service_healthy
+      seed:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/api/health')"]
       interval: 5s
       timeout: 5s
-      start_period: 20s
+      start_period: 10s
       retries: 20
-    mem_limit: 1536m
+    mem_limit: 1g
     restart: unless-stopped
 
   ui:
@@ -269,8 +101,23 @@ services:
     mem_limit: 384m
     restart: unless-stopped
 
+  # --- Tests (only with --profile test) -----------------------------------------
+  agent-tests:
+    image: nova-agent:dev
+    build:
+      context: ../agent
+    profiles: ["test"]
+    command: ["pytest", "-c", "agent/pyproject.toml", "--rootdir=/app", "agent/tests", "-q"]
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      <<: *agent-env
+      NOVA_DB_PATH: /tmp/nova-test.db
+      NOVA_SKILLS_DIR: /tmp/nova-test-skills
+    depends_on:
+      seed:
+        condition: service_completed_successfully
+
 volumes:
-  metadata-db:
-  demo-postgres:
-  trino-catalogs:
-  trino-data:
+  clickhouse:
+  nova-data:

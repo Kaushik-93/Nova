@@ -25,6 +25,9 @@ out/
 *.log
 artifacts/
 
+# Nova's own SQLite data when run outside Docker
+data/
+
 # Generated at runtime by connecting a source
 skills/*
 !skills/.gitkeep
