@@ -1,4 +1,4 @@
-/* ECharts options for each kind of chart, from a chart's spec and its rows from Cube.
+/* ECharts options for each kind of chart, from a chart's spec and its rows.
  *
  * The rules come from the data-visualisation guidance this UI follows: categorical colours in a fixed
  * order, never cycled (a ninth series folds into Other); one axis per chart; thin marks, 4px rounded
@@ -378,7 +378,7 @@ function calendar(spec: ChartSpec, data: ChartData, palette: Palette): Option {
   const format = formatOf(data.annotation, measure);
   const key = timeKey(spec)!;
   const days = data.rows.map((row) => [String(row[key]).slice(0, 10), num(row[measure]) || 0] as [string, number]);
-  const range = data.window ? [data.window[0].startsWith("1900") ? days[0]?.[0] : data.window[0], data.window[1]] : [days[0]?.[0], days.at(-1)?.[0]];
+  const range = [days[0]?.[0], days.at(-1)?.[0]];
   const top = Math.max(...days.map((d) => d[1]), 0);
   return {
     tooltip: tooltip(palette, { formatter: (p: { data: [string, number] }) => tipHtml(formatPeriod(p.data[0], "day"), [{ name: titleOf(data.annotation, measure), value: formatNumber(p.data[1], format) }], palette) }),

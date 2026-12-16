@@ -1,146 +1,106 @@
-"""Charts as semantic queries: the windows, the shapes, and what a dashboard may hold."""
-
-from datetime import date
-
 import pytest
 from pydantic import ValidationError
 
-from agent.semantic.charts import (ChartSpec, DashboardFilter, DashboardSpec, Slot, Viz, complete_window, partial_window,
-                                   period_start, widths)
-from agent.semantic.query import QueryFilter
+from agent.charts import ChartSpec, DashboardSpec, Slot, annotation, check_columns, default_rows
+from agent.clickhouse import QueryResult
+from agent.harness.errors import InvalidRequest
 
-TODAY = date(2026, 11, 9)  # a Monday, in the middle of a month and a quarter
-REVENUE, ORDERS = "shop__orders.revenue", "shop__orders.count"
-WHEN, STATUS, REGION = "shop__orders.ordered_at", "shop__orders.status", "shop__customers.region"
+SQL = "SELECT 1 AS revenue"
 
 
-def chart(**overrides) -> ChartSpec:
-    values = dict(key="c", title="t", viz=Viz.LINE, measures=[REVENUE], time_dimension=WHEN, grain="month")
-    return ChartSpec(**(values | overrides))
+def chart(**fields) -> ChartSpec:
+    return ChartSpec.model_validate({"key": "k", "title": "T", "sql": SQL, **fields})
 
 
-@pytest.mark.parametrize("grain, periods, expected", [
-    ("month", 12, ["2025-11-01", "2026-10-31"]),
-    ("month", 1, ["2026-10-01", "2026-10-31"]),
-    ("quarter", 4, ["2025-10-01", "2026-09-30"]),
-    ("year", 2, ["2024-01-01", "2025-12-31"]),
-    ("week", 2, ["2026-10-26", "2026-11-08"]),
-    ("day", 7, ["2026-11-02", "2026-11-08"]),
-])
-def test_a_rolling_window_ends_at_the_last_complete_period(grain, periods, expected):
-    assert complete_window(TODAY, grain, periods) == expected
+def test_a_big_number_takes_one_measure_and_no_dimensions():
+    chart(viz="big_number", measures=["revenue"])
+    with pytest.raises(ValidationError, match="exactly one measure"):
+        chart(viz="big_number", measures=["a", "b"])
+    with pytest.raises(ValidationError, match="dimension"):
+        chart(viz="big_number", measures=["a"], dimensions=["b"])
 
 
-def test_a_window_crosses_the_year_correctly():
-    assert complete_window(date(2026, 1, 15), "month", 3) == ["2025-10-01", "2025-12-31"]
-    assert complete_window(date(2026, 3, 1), "month", 1) == ["2026-02-01", "2026-02-28"]
+def test_a_trend_needs_its_time_column_and_grain():
+    with pytest.raises(ValidationError, match="time_dimension and grain"):
+        chart(viz="line", measures=["revenue"])
+    line = chart(viz="line", measures=["revenue"], time_dimension="month", grain="month")
+    assert line.time_on_x and line.columns() == ["revenue", "month"]
 
 
-def test_the_period_in_progress_is_only_kept_when_asked():
-    assert partial_window(TODAY, "month", 3) == ["2026-09-01", "2026-11-09"]
-    assert chart(include_partial_period=True, periods=3).window(TODAY) == ["2026-09-01", "2026-11-09"]
+def test_a_chart_needs_sql_and_a_snake_case_key():
+    with pytest.raises(ValidationError, match="sql"):
+        chart(viz="table", dimensions=["a"], sql="  ")
+    with pytest.raises(ValidationError, match="snake_case"):
+        ChartSpec(key="Bad Key", title="T", viz="table", sql=SQL, dimensions=["a"])
 
 
-def test_a_trend_without_periods_shows_all_complete_history():
-    assert chart().window(TODAY) == ["1900-01-01", "2026-10-31"]
+def test_every_named_column_must_be_in_the_result():
+    bar = chart(viz="bar", measures=["revenue"], dimensions=["country"])
+    result = QueryResult(columns=[{"name": "revenue", "type": "Float64"}], rows=[], truncated=False, elapsed_ms=1)
+    with pytest.raises(InvalidRequest, match="country"):
+        check_columns(bar, result)
 
 
-def test_a_snapshot_without_a_window_has_none():
-    assert chart(viz=Viz.BIG_NUMBER, grain=None).window(TODAY) is None
+def test_the_annotation_carries_labels_and_formats():
+    bar = chart(viz="bar", measures=["revenue"], dimensions=["country"], labels={"revenue": "Revenue"},
+                formats={"revenue": "currency"})
+    assert annotation(bar) == {"measures": {"revenue": {"title": "Revenue", "format": "currency"}},
+                               "dimensions": {"country": {"title": "country"}}}
 
 
-def test_weeks_start_on_monday():
-    assert period_start(date(2026, 11, 15), "week") == date(2026, 11, 9)
+def test_numbers_sit_in_rows_of_their_own():
+    kpi = chart(key="kpi", viz="big_number", measures=["revenue"])
+    bar = chart(key="bar", viz="bar", measures=["revenue"], dimensions=["c"])
+    with pytest.raises(ValidationError, match="rows of their own"):
+        DashboardSpec(title="D", charts=[kpi, bar], rows=[[Slot(key="kpi"), Slot(key="bar")]])
+    assert [[s.key for s in row] for row in default_rows([bar, kpi])] == [["kpi"], ["bar"]]
 
 
-def test_a_trend_groups_by_time_and_orders_by_it():
-    query = chart(periods=12).to_query(TODAY)
-    assert query.time_dimensions[0].granularity == "month"
-    assert query.time_dimensions[0].date_range == ["2025-11-01", "2026-10-31"]
-    assert [(o.member, o.direction) for o in query.order] == [(WHEN, "asc")]
+def test_chart_tools_take_a_single_column_as_a_string():
+    from agent.tools import ChartInput
+
+    args = ChartInput(key="k", title="T", viz="bar", sql=SQL, measures="revenue", dimensions="a, b")
+    assert args.measures == ["revenue"] and args.dimensions == ["a", "b"]
 
 
-def test_a_category_chart_over_a_window_compares_categories_not_months():
-    bars = chart(viz=Viz.BAR, dimensions=[STATUS], periods=12)
-    query = bars.to_query(TODAY)
-    assert not bars.time_on_x
-    assert query.time_dimensions[0].granularity is None and query.time_dimensions[0].date_range[1] == "2026-10-31"
-    assert [(o.member, o.direction) for o in query.order] == [(REVENUE, "desc")]
+def result_of(columns, rows):
+    return QueryResult(columns=[{"name": n, "type": t} for n, t in columns], rows=rows, truncated=False, elapsed_ms=1)
 
 
-def test_a_dashboard_filter_and_time_filter_reach_the_query():
-    extra = QueryFilter(member=REGION, operator="equals", values=["EU"])
-    query = chart(periods=12).to_query(TODAY, extra_filters=[extra], date_range=["2026-01-01", "2026-06-30"])
-    assert query.filters == [extra]
-    assert query.time_dimensions[0].date_range == ["2026-01-01", "2026-06-30"]
+def test_a_chart_left_incomplete_is_filled_in_from_its_result():
+    from agent.tools import fill_in
+
+    one = fill_in({"sql": SQL}, result_of([("revenue", "Float64")], [{"revenue": 1.0}]))
+    assert one["viz"] == "big_number" and one["measures"] == ["revenue"] and one["dimensions"] == []
+
+    rows = [{"month": f"2024-0{m}-01T00:00:00.000", "revenue": m} for m in (1, 2, 3)]
+    trend = fill_in({"sql": SQL}, result_of([("month", "Date"), ("revenue", "UInt64")], rows))
+    assert (trend["viz"], trend["time_dimension"], trend["grain"], trend["measures"]) == ("line", "month", "month", ["revenue"])
+
+    bars = fill_in({"sql": SQL, "measures": []}, result_of([("status", "LowCardinality(String)"), ("n", "UInt64")],
+                                                           [{"status": "a", "n": 1}, {"status": "b", "n": 2}]))
+    assert (bars["viz"], bars["dimensions"], bars["measures"]) == ("bar", ["status"], ["n"])
 
 
-@pytest.mark.parametrize("overrides, message", [
-    (dict(viz=Viz.PIE, dimensions=[]), "takes exactly one dimension"),
-    (dict(viz=Viz.BIG_NUMBER, measures=[REVENUE, ORDERS], grain=None), "exactly one measure"),
-    (dict(time_dimension=None), "needs time_dimension and grain"),
-    (dict(viz=Viz.COMBO), "line_measures"),
-    (dict(viz=Viz.HISTOGRAM, grain=None, time_dimension=None, measures=[ORDERS]), "value_dimension"),
-    (dict(date_range=["2026-01-01", "2026-03-31"]), "fixed dates"),
-    (dict(key="Not A Key"), "snake_case"),
-    (dict(measures=[REVENUE], line_measures=[REVENUE], viz=Viz.COMBO), "only appear once"),
-], ids=["pie", "kpi", "trend", "combo", "histogram", "fixed dates", "key", "repeated"])
-def test_a_chart_that_cant_be_right_is_refused(overrides, message):
-    with pytest.raises(ValidationError, match=message):
-        chart(**overrides)
+def test_a_key_and_title_follow_from_each_other():
+    from agent.tools import chart_from
+
+    chart = chart_from({"title": "Revenue by month", "sql": SQL, "viz": "big_number", "measures": ["revenue"]})
+    assert chart.key == "revenue_by_month"
+    assert chart_from({"key": "total_revenue", "sql": SQL, "viz": "big_number", "measures": "revenue"}).title == "Total revenue"
 
 
-def test_fixed_dates_are_allowed_when_asked_for():
-    fixed = chart(date_range=["2026-01-01", "2026-03-31"], fixed_dates=True)
-    assert fixed.window(TODAY) == ["2026-01-01", "2026-03-31"]
+def test_formats_a_chart_cant_use_are_dropped():
+    from agent.tools import chart_from
+
+    chart = chart_from({"title": "T", "sql": SQL, "viz": "big_number", "measures": ["revenue"],
+                        "formats": {"currency": "USD", "revenue": "currency"}})
+    assert chart.formats == {"revenue": "currency"}
 
 
-def test_raw_charts_read_enough_rows():
-    assert chart(viz=Viz.HISTOGRAM, measures=[ORDERS], value_dimension="shop__orders.items", grain=None,
-                 time_dimension=None).limit == 50_000
+def test_the_ui_is_allowed_by_either_name_for_this_machine():
+    from agent.api.main import ui_origins
 
-
-def dashboard(**overrides) -> DashboardSpec:
-    kpi = chart(key="kpi", viz=Viz.BIG_NUMBER, grain=None)
-    trend = chart(key="trend", periods=12)
-    values = dict(title="Sales", charts=[kpi, trend], rows=[[Slot(key="kpi")], [Slot(key="trend")]])
-    return DashboardSpec(**(values | overrides))
-
-
-def test_a_good_dashboard_passes():
-    assert dashboard().unplaced() == []
-
-
-@pytest.mark.parametrize("rows, message", [
-    ([[Slot(key="ghost")]], "don't exist"),
-    ([[Slot(key="kpi"), Slot(key="kpi")]], "twice"),
-    ([[Slot(key="kpi"), Slot(key="trend")]], "rows of their own"),
-    ([[Slot(key="trend", width=8), Slot(key="kpi", width=8)]], "wider"),
-], ids=["unknown", "twice", "mixed", "too wide"])
-def test_a_layout_that_cant_work_is_refused(rows, message):
-    with pytest.raises(ValidationError, match=message):
-        dashboard(rows=rows)
-
-
-def test_unplaced_charts_are_reported():
-    assert dashboard(rows=[[Slot(key="kpi")]]).unplaced() == ["trend"]
-
-
-def test_filters_need_distinct_names():
-    with pytest.raises(ValidationError, match="share a name"):
-        dashboard(filters=[DashboardFilter(name="Region", member=REGION), DashboardFilter(name="Region", member=STATUS)])
-
-
-def test_widths_share_the_row():
-    assert widths([Slot(key="a"), Slot(key="b"), Slot(key="c")]) == [4, 4, 4]
-    assert widths([Slot(key="a", width=8), Slot(key="b")]) == [8, 4]
-    assert widths([Slot(key="a"), Slot(key="b"), Slot(key="c"), Slot(key="d"), Slot(key="e")]) == [3, 3, 2, 2, 2]
-
-
-def test_a_table_lists_periods_only_when_asked():
-    base = dict(key="t", title="T", viz=Viz.TABLE, measures=["c.n"], time_dimension="c.at", grain="month", periods=3)
-    windowed = ChartSpec(**base).to_query(date(2026, 11, 11))
-    by_month = ChartSpec(**base, time_axis=True).to_query(date(2026, 11, 11))
-    assert windowed.time_dimensions[0].granularity is None
-    assert by_month.time_dimensions[0].granularity == "month"
-    assert by_month.time_dimensions[0].date_range == windowed.time_dimensions[0].date_range == ["2026-08-01", "2026-10-31"]
+    assert ui_origins("http://localhost:13000/") == ["http://localhost:13000", "http://127.0.0.1:13000"]
+    assert ui_origins("https://nova.example.com, http://127.0.0.1:3000") == [
+        "https://nova.example.com", "http://127.0.0.1:3000", "http://localhost:3000"]

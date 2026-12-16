@@ -28,4 +28,12 @@ def build_model(settings: Settings, *, effort: str | None = None) -> BaseChatMod
             return init_chat_model(f"openai:{settings.model_name}", use_responses_api=True, **reasoning, **common)
         case "anthropic":
             return init_chat_model(f"anthropic:{settings.model_name}", max_tokens=16_000, **common)
-    raise InvalidRequest(f"unknown MODEL_PROVIDER {settings.model_provider!r}; use 'openai' or 'anthropic'")
+        case "ollama":
+            # The native API, not Ollama's OpenAI-compatible one, because only this one takes
+            # num_ctx: otherwise the server's small default context silently cuts the prompt.
+            # reasoning=True keeps a thinking model's thoughts out of the answer text. `effort`
+            # doesn't apply.
+            return init_chat_model(f"ollama:{settings.model_name}", base_url=settings.ollama_base_url,
+                                   num_ctx=settings.ollama_num_ctx, reasoning=True,
+                                   client_kwargs={"timeout": REQUEST_TIMEOUT_SECONDS})
+    raise InvalidRequest(f"unknown MODEL_PROVIDER {settings.model_provider!r}; use 'openai', 'anthropic' or 'ollama'")

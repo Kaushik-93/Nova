@@ -1,155 +1,176 @@
-"""Workbooks over HTTP. Each person sees and changes only their own. A tab's numbers are fetched like
-any chart's, from `/api/semantic/chart`, and a tab can be added to a dashboard someone may edit.
-"""
+"""Workbooks: tabs of SQL, each with a chart, that can be added to a dashboard."""
 
 from __future__ import annotations
 
+import re
 import uuid
 from typing import Any
 
-from fastapi import APIRouter, Depends, Request
-from psycopg.types.json import Jsonb
+from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 
-from agent.api.auth import User, require_builder
-from agent.api.projects import editable_project, find_sheet, refuse_if_running
-from agent.api.semantic import _identity
-from agent.dashboard_agent import dashboard_key_for
-from agent.dashboards import catalogs_of, filter_reach, load_spec, published_model, run_chart
-from agent.harness.errors import InvalidRequest
-from agent.semantic.charts import ChartSpec, DashboardSpec
-from agent.workbooks import (Workbook, add_tab, create_workbook, delete_tab, delete_workbook, find_tab, list_workbooks,
-                             own_workbook, rename_workbook, save_tab, with_chart)
+from agent.charts import KEY, ChartSpec, DashboardSpec, Slot
+from agent.db import NOW, dumps, loads
+from agent.harness.errors import InvalidRequest, NotFound
 
 router = APIRouter(prefix="/api/workbooks", tags=["workbooks"])
+MAX_TABS = 30
 
 
 class NewWorkbook(BaseModel):
-    name: str | None = Field(default=None, min_length=1, max_length=120)
+    name: str | None = Field(default=None, max_length=120)
     chart: ChartSpec | None = None
 
 
-class WorkbookChange(BaseModel):
+class Rename(BaseModel):
     name: str = Field(min_length=1, max_length=120)
 
 
 class NewTab(BaseModel):
-    name: str | None = Field(default=None, min_length=1, max_length=80)
     chart: ChartSpec | None = None
 
 
 class TabChange(BaseModel):
-    name: str | None = Field(default=None, min_length=1, max_length=80)
+    name: str | None = Field(default=None, max_length=80)
     chart: ChartSpec | None = None
-    clear: bool = Field(default=False, description="Empty the tab's query")
+    clear: bool = False
 
 
 class ToDashboard(BaseModel):
-    project: str
-    sheet: str | None = Field(default=None, description="An existing sheet; without one, a new sheet is made")
-    sheet_name: str | None = Field(default=None, min_length=1, max_length=120)
+    dashboard: str | None = None
+    title: str | None = Field(default=None, max_length=120)
 
 
-def _services(request: Request) -> Any:
-    return request.app.state.services
+def db(request: Request) -> Any:
+    return request.app.state.services.db
 
 
-def _describe(workbook: Workbook) -> dict[str, Any]:
-    return {"slug": workbook.slug, "name": workbook.name, "updated_at": workbook.updated_at,
-            "tabs": [{"id": tab.id, "name": tab.name, "position": tab.position,
-                      "chart": tab.chart.model_dump(mode="json") if tab.chart else None} for tab in workbook.tabs]}
+def tab_out(row: dict[str, Any]) -> dict[str, Any]:
+    return {"id": row["id"], "name": row["name"], "position": row["position"], "chart": loads(row["chart"])}
 
 
-def _own(request: Request, slug: str, user: User) -> Workbook:
-    return own_workbook(_services(request).pool, slug, owner=user.email)
+def get_workbook(request: Request, slug: str) -> dict[str, Any]:
+    row = db(request).one("SELECT slug, name, updated_at FROM workbooks WHERE slug = ?", (slug,))
+    if row is None:
+        raise NotFound(f"no workbook {slug}")
+    tabs = db(request).all("SELECT * FROM workbook_tabs WHERE workbook = ? ORDER BY position", (slug,))
+    return {**row, "tabs": [tab_out(tab) for tab in tabs]}
+
+
+def touch(request: Request, slug: str) -> None:
+    db(request).run(f"UPDATE workbooks SET updated_at = {NOW} WHERE slug = ?", (slug,))
+
+
+def insert_tab(request: Request, slug: str, chart: ChartSpec | None) -> dict[str, Any]:
+    count = db(request).one("SELECT count(*) AS n, COALESCE(max(position) + 1, 0) AS next FROM workbook_tabs "
+                            "WHERE workbook = ?", (slug,))
+    if count["n"] >= MAX_TABS:
+        raise InvalidRequest(f"a workbook holds at most {MAX_TABS} tabs")
+    tab_id = uuid.uuid4().hex[:10]
+    name = chart.title if chart else f"Query {count['next'] + 1}"
+    db(request).run("INSERT INTO workbook_tabs (id, workbook, name, position, chart) VALUES (?, ?, ?, ?, ?)",
+                    (tab_id, slug, name[:80], count["next"], dumps(chart.model_dump(mode="json")) if chart else None))
+    touch(request, slug)
+    return tab_out(db(request).one("SELECT * FROM workbook_tabs WHERE id = ?", (tab_id,)))
 
 
 @router.get("")
-def workbooks(request: Request, user: User = Depends(require_builder)) -> list[dict[str, Any]]:
-    return list_workbooks(_services(request).pool, owner=user.email)
+def workbooks(request: Request) -> list[dict[str, Any]]:
+    return db(request).all("""SELECT slug, name, updated_at,
+                                     (SELECT count(*) FROM workbook_tabs WHERE workbook = slug) AS tabs
+                              FROM workbooks ORDER BY updated_at DESC""")
 
 
-@router.post("", status_code=201)
-def new_workbook(body: NewWorkbook, request: Request, user: User = Depends(require_builder)) -> dict[str, str]:
-    name = body.name or (body.chart.title if body.chart else "Untitled workbook")
-    return {"slug": create_workbook(_services(request).pool, owner=user.email, name=name, chart=body.chart)}
+@router.post("")
+def create(body: NewWorkbook, request: Request) -> dict[str, str]:
+    slug = f"wb-{uuid.uuid4().hex[:10]}"
+    db(request).run("INSERT INTO workbooks (slug, name) VALUES (?, ?)",
+                    (slug, body.name or (body.chart.title if body.chart else "Untitled workbook")))
+    insert_tab(request, slug, body.chart)
+    return {"slug": slug}
 
 
 @router.get("/{slug}")
-def workbook(slug: str, request: Request, user: User = Depends(require_builder)) -> dict[str, Any]:
-    return _describe(_own(request, slug, user))
+def workbook(slug: str, request: Request) -> dict[str, Any]:
+    return get_workbook(request, slug)
 
 
 @router.patch("/{slug}")
-def change_workbook(slug: str, body: WorkbookChange, request: Request, user: User = Depends(require_builder)) -> dict[str, Any]:
-    rename_workbook(_services(request).pool, _own(request, slug, user), body.name)
-    return _describe(_own(request, slug, user))
+def rename(slug: str, body: Rename, request: Request) -> dict[str, Any]:
+    get_workbook(request, slug)
+    db(request).run(f"UPDATE workbooks SET name = ?, updated_at = {NOW} WHERE slug = ?", (body.name, slug))
+    return get_workbook(request, slug)
 
 
 @router.delete("/{slug}")
-def remove_workbook(slug: str, request: Request, user: User = Depends(require_builder)) -> dict[str, bool]:
-    delete_workbook(_services(request).pool, _own(request, slug, user))
-    return {"deleted": True}
+def delete(slug: str, request: Request) -> dict[str, Any]:
+    if not db(request).run("DELETE FROM workbooks WHERE slug = ?", (slug,)):
+        raise NotFound(f"no workbook {slug}")
+    return {}
 
 
-@router.post("/{slug}/tabs", status_code=201)
-def new_tab(slug: str, body: NewTab, request: Request, user: User = Depends(require_builder)) -> dict[str, Any]:
-    tab = add_tab(_services(request).pool, _own(request, slug, user), name=body.name, chart=body.chart)
-    return {"id": tab.id, "name": tab.name, "position": tab.position, "chart": body.chart.model_dump(mode="json") if body.chart else None}
+@router.post("/{slug}/tabs")
+def add_tab(slug: str, body: NewTab, request: Request) -> dict[str, Any]:
+    get_workbook(request, slug)
+    return insert_tab(request, slug, body.chart)
+
+
+def get_tab(request: Request, slug: str, tab_id: str) -> dict[str, Any]:
+    row = db(request).one("SELECT * FROM workbook_tabs WHERE workbook = ? AND id = ?", (slug, tab_id))
+    if row is None:
+        raise NotFound(f"no tab {tab_id}")
+    return row
 
 
 @router.put("/{slug}/tabs/{tab_id}")
-def change_tab(slug: str, tab_id: str, body: TabChange, request: Request, user: User = Depends(require_builder)) -> dict[str, Any]:
-    workbook = _own(request, slug, user)
-    tab = save_tab(_services(request).pool, workbook, find_tab(workbook, tab_id), name=body.name, chart=body.chart,
-                   clear=body.clear)
-    return {"id": tab.id, "name": tab.name, "position": tab.position, "chart": tab.chart.model_dump(mode="json") if tab.chart else None}
+def save_tab(slug: str, tab_id: str, body: TabChange, request: Request) -> dict[str, Any]:
+    row = get_tab(request, slug, tab_id)
+    chart = None if body.clear else (dumps(body.chart.model_dump(mode="json")) if body.chart else row["chart"])
+    db(request).run("UPDATE workbook_tabs SET name = ?, chart = ? WHERE id = ?", (body.name or row["name"], chart, tab_id))
+    touch(request, slug)
+    return tab_out(get_tab(request, slug, tab_id))
 
 
 @router.delete("/{slug}/tabs/{tab_id}")
-def remove_tab(slug: str, tab_id: str, request: Request, user: User = Depends(require_builder)) -> dict[str, bool]:
-    workbook = _own(request, slug, user)
-    delete_tab(_services(request).pool, workbook, find_tab(workbook, tab_id))
-    return {"deleted": True}
+def delete_tab(slug: str, tab_id: str, request: Request) -> dict[str, Any]:
+    get_tab(request, slug, tab_id)
+    db(request).run("DELETE FROM workbook_tabs WHERE id = ?", (tab_id,))
+    touch(request, slug)
+    return {}
+
+
+def unique_key(spec: DashboardSpec, wanted: str) -> str:
+    base = re.sub(r"[^a-z0-9_]", "_", wanted.lower()).strip("_") or "chart"
+    base = base if KEY.match(base) else f"c_{base}"[:40]
+    key, number = base[:40], 2
+    while spec.chart(key):
+        key, number = f"{base[:36]}_{number}", number + 1
+    return key
 
 
 @router.post("/{slug}/tabs/{tab_id}/to-dashboard")
-def to_dashboard(slug: str, tab_id: str, body: ToDashboard, request: Request,
-                 user: User = Depends(require_builder)) -> dict[str, str]:
-    """Copy a tab's chart onto a dashboard this person may edit: an existing sheet, or a new one in
-    the project. It's run as them first, so only a chart that works is added."""
-    services = _services(request)
-    tab = find_tab(_own(request, slug, user), tab_id)
-    if tab.chart is None:
-        raise InvalidRequest("this tab has no query yet")
-    project = editable_project(services, body.project, user)
-    identity, _ = _identity(services, user)
-    if body.sheet:
-        sheet = find_sheet(project, body.sheet)
-        refuse_if_running(services, [sheet])
-        spec, _ = load_spec(services.pool, sheet.slug)
-        if spec is None:
-            raise InvalidRequest("this sheet was built before Nova drew its own dashboards; rebuild it first")
-        sheet_slug, thread_id = sheet.slug, sheet.thread_id
+def to_dashboard(slug: str, tab_id: str, body: ToDashboard, request: Request) -> dict[str, str]:
+    tab = get_tab(request, slug, tab_id)
+    if not tab["chart"]:
+        raise InvalidRequest("this tab has no chart yet")
+    chart = ChartSpec.model_validate(loads(tab["chart"]))
+    if body.dashboard:
+        row = db(request).one("SELECT spec FROM dashboards WHERE slug = ?", (body.dashboard,))
+        if row is None:
+            raise NotFound(f"no dashboard {body.dashboard}")
+        spec, target = DashboardSpec.model_validate_json(row["spec"]), body.dashboard
     else:
-        thread_id = f"sheet-{uuid.uuid4().hex[:12]}"
-        sheet_slug = dashboard_key_for(thread_id)
-        spec = DashboardSpec(title=body.sheet_name or tab.chart.title)
-    updated = filter_reach(services.cube, identity, with_chart(spec, tab.chart))
-    added = updated.charts[-1].key
-    run_chart(services.cube, identity, updated, added, model=published_model(services.skills))
-    catalogs = catalogs_of(updated, services.skills)
-    with services.pool.connection() as conn:
-        if body.sheet:
-            conn.execute("UPDATE dashboards SET spec = %s, catalogs = %s, updated_at = now() WHERE slug = %s",
-                         (Jsonb(updated.model_dump(mode="json")), catalogs, sheet_slug))
-        else:
-            conn.execute(
-                """INSERT INTO dashboards (slug, thread_id, title, summary, created_by, catalogs, project_id, sheet_name,
-                                          position, spec)
-                   VALUES (%s, %s, %s, '', %s, %s, %s, %s,
-                           (SELECT COALESCE(MAX(position) + 1, 0) FROM dashboards WHERE project_id = %s), %s)""",
-                (sheet_slug, thread_id, updated.title, user.email, catalogs, project.id, updated.title, project.id,
-                 Jsonb(updated.model_dump(mode="json"))))
-        conn.execute("UPDATE projects SET updated_at = now() WHERE id = %s", (project.id,))
-    return {"project": project.slug, "sheet": sheet_slug, "key": added}
+        title = (body.title or chart.title).strip()[:120]
+        spec, target = DashboardSpec(title=title), f"dash-{uuid.uuid4().hex[:12]}"
+    chart = chart.model_copy(update={"key": unique_key(spec, chart.key)})
+    charts, slot = [*spec.charts, chart], Slot(key=chart.key)
+    try:  # beside the last row's charts if it fits there, such as a number among numbers
+        if not spec.rows:
+            raise ValueError("no rows yet")
+        spec = DashboardSpec(title=spec.title, charts=charts, rows=[*spec.rows[:-1], [*spec.rows[-1], slot]])
+    except ValueError:
+        spec = DashboardSpec(title=spec.title, charts=charts, rows=[*spec.rows, [slot]])
+    db(request).run("""INSERT INTO dashboards (slug, title, spec) VALUES (?, ?, ?)
+                       ON CONFLICT (slug) DO UPDATE SET spec = excluded.spec, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')""",
+                    (target, spec.title, spec.model_dump_json()))
+    return {"dashboard": target, "key": chart.key}

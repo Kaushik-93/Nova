@@ -16,42 +16,15 @@ export type Step = {
 
 export type Stage = { key: string; agent: string; steps: Step[]; seconds: number; running: boolean };
 
-export const AGENT_NAMES: Record<string, string> = {
-  main: "Nova",
-  chat: "Nova",
-  modeler: "Modeler",
-  chart_designer: "Chart designer",
-  verifier: "Verifier",
-  profiler: "Profiler",
-};
+export const AGENT_NAMES: Record<string, string> = { main: "Nova", chat: "Nova", workbook: "Nova", learn: "Nova" };
 
 const TOOL_LABELS: Record<string, string> = {
-  list_sources: "Listing data sources",
   load_skill: "Reading the skill",
-  check_skill_freshness: "Checking the skill is up to date",
-  propose_skill_update: "Proposing a skill change",
-  introspect_schema: "Looking at the schema",
-  sample_table: "Sampling a table",
-  run_readonly_sql: "Running a query",
-  submit_plan: "Submitting the plan",
-  ask_user: "Asking you a question",
-  write_todos: "Updating its to-do list",
-  write_file: "Saving a file",
-  read_file: "Reading a file",
-  edit_file: "Editing a file",
-  ls: "Listing files",
-  glob: "Searching files",
-  grep: "Searching files",
-  task: "Delegating",
-  semantic_query: "Asking the semantic layer",
-  add_definition: "Adding a definition",
+  run_sql: "Running a query",
   create_chart: "Creating a chart",
   remove_chart: "Removing a chart",
   set_layout: "Laying out the dashboard",
   get_dashboard: "Reading the dashboard",
-  inspect_dashboard: "Inspecting the dashboard",
-  get_chart_data: "Checking a chart's data",
-  render_dashboard_screenshot: "Opening it in a real browser",
   finish_dashboard: "Running the final checks",
   show_result: "Showing the answer",
 };
@@ -111,16 +84,11 @@ export function toStages(events: RunEvent[]): Stage[] {
         step.failed = event.ok === false;
         if (event.result) step.text = event.result;
       }
-    } else if (event.event === "tool_blocked") {
-      stageFor(event.agent).steps.push({
-        id: event.id, label: `Stopped: ${AGENT_NAMES[event.subagent ?? ""] ?? event.subagent} has reached its limit`,
-        running: false, failed: true, startedAt: event.at,
-      });
     }
   }
   for (const stage of stages) {
     stage.running = stage.steps.some((step) => step.running);
-    stage.seconds = stage.steps.reduce((sum, step) => sum + (step.label === "Delegating" ? 0 : step.seconds ?? 0), 0);
+    stage.seconds = stage.steps.reduce((sum, step) => sum + (step.seconds ?? 0), 0);
   }
   return stages;
 }
@@ -128,7 +96,7 @@ export function toStages(events: RunEvent[]): Stage[] {
 /** The step happening right now, for the status line. */
 export function currentStep(stages: Stage[]): { agent: string; step: Step } | null {
   for (const stage of [...stages].reverse()) {
-    const step = [...stage.steps].reverse().find((candidate) => candidate.running && candidate.label !== "Delegating");
+    const step = [...stage.steps].reverse().find((candidate) => candidate.running);
     if (step) return { agent: stage.agent, step };
   }
   return null;
@@ -138,42 +106,27 @@ export type MilestoneState = "pending" | "active" | "done";
 export type Milestone = { id: string; label: string; state: MilestoneState; seconds: number | null; note?: string };
 
 const MILESTONES = [
-  { id: "understand", label: "Understanding your data" },
-  { id: "plan", label: "Planning the dashboard" },
-  { id: "data", label: "Checking the definitions" },
+  { id: "understand", label: "Reading about your data" },
+  { id: "data", label: "Checking the numbers" },
   { id: "charts", label: "Building charts" },
-  { id: "verify", label: "Verifying the numbers" },
   { id: "finish", label: "Final checks" },
 ];
-const DELEGATED: Record<string, number> = { modeler: 2, chart_designer: 3, verifier: 4 };
+const STAGE_OF: Record<string, number> = { run_sql: 1, create_chart: 2, remove_chart: 2, set_layout: 2, get_dashboard: 2, finish_dashboard: 3 };
 
-/** The run as six plain stages, for people who don't want the raw steps. */
+/** A dashboard run as four plain stages, for people who don't want the raw steps. Stages only move forward. */
 export function toMilestones(events: RunEvent[], status: string | undefined, now: number): Milestone[] {
-  // Time is added up per stage, because a repair goes back to an earlier one.
   const spent = MILESTONES.map(() => 0);
-  const visited = MILESTONES.map(() => false);
   let current = 0;
-  let furthest = 0;
   let enteredAt: number | null = null;
-  const moveTo = (index: number, at: number) => {
-    if (index === current) return;
-    spent[current] += at - (enteredAt ?? at);
-    current = index;
-    enteredAt = at;
-    furthest = Math.max(furthest, index);
-    visited[index] = true;
-  };
 
   for (const event of events) {
     const at = new Date(event.at).getTime();
-    if (enteredAt === null) { enteredAt = at; visited[0] = true; }
-    if (event.event === "plan") {
-      moveTo(1, at);
-    } else if (event.event === "tool_start" && event.tool === "task") {
-      const target = DELEGATED[(event.detail ?? "").split(":")[0]];
-      if (target !== undefined) moveTo(target, at);
-    } else if (event.event === "tool_start" && event.tool === "finish_dashboard") {
-      moveTo(5, at);
+    enteredAt ??= at;
+    const target = event.event === "tool_start" ? STAGE_OF[event.tool ?? ""] : undefined;
+    if (target !== undefined && target > current) {
+      spent[current] += at - enteredAt;
+      current = target;
+      enteredAt = at;
     }
   }
 
@@ -183,12 +136,10 @@ export function toMilestones(events: RunEvent[], status: string | undefined, now
   const end = (complete || stopped) && lastEvent ? new Date(lastEvent.at).getTime() : now;
   if (enteredAt !== null) spent[current] += Math.max(end - enteredAt, 0);
   const charts = new Set(events.filter((event) => event.event === "chart_ready").map((event) => event.key)).size;
-  const reworked = current < furthest;
 
   return MILESTONES.map((milestone, index) => {
-    const state: MilestoneState = complete || index < current || (reworked && index <= furthest && index !== current)
-      ? "done" : index === current && !stopped ? "active" : "pending";
-    const note = index === 3 && charts ? `${charts} ready` : index === current && reworked && !complete ? "Fixing something the checks found" : undefined;
-    return { ...milestone, state, seconds: visited[index] ? spent[index] / 1000 : null, note };
+    const state: MilestoneState = complete || index < current ? "done" : index === current && !stopped ? "active" : "pending";
+    const note = index === 2 && charts ? `${charts} ready` : undefined;
+    return { ...milestone, state, seconds: enteredAt !== null && index <= current ? spent[index] / 1000 : null, note };
   });
 }

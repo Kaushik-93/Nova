@@ -1,0 +1,3 @@
+# Files run or mounted in Linux containers break with CRLF (a script's shebang most of all), so
+# keep LF on every checkout, Windows included.
+* text=auto eol=lf

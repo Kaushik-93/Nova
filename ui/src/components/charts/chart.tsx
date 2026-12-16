@@ -4,9 +4,8 @@ import { ArrowDownRight, ArrowUpRight, BarChart3, Minus, Table2 } from "lucide-r
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { countryKey, optionFor, readPalette, treeHeight } from "@/components/charts/options";
-import { Certified } from "@/components/semantic";
 import { Segmented } from "@/components/ui/segmented";
-import { type ChartData, type ChartSpec, KPIS, formatNumber, formatOf, formatPeriod, formatShort, formatWindow, label, num,
+import { type ChartData, type ChartSpec, KPIS, formatNumber, formatOf, formatPeriod, formatShort, label, num,
   timeKey, titleOf } from "@/lib/charts";
 import { cn } from "@/lib/utils";
 
@@ -96,7 +95,7 @@ function EChart({ spec, data, onReady }: { spec: ChartSpec; data: ChartData; onR
   return tall ? <div className="h-full overflow-y-auto">{chart}</div> : chart;
 }
 
-// --- Single numbers, in Cube's tile style -----------------------------------------------------------
+// --- Single numbers, as tiles -------------------------------------------------------------------
 
 function Delta({ current, previous }: { current: number; previous: number }) {
   if (!previous || Number.isNaN(previous) || Number.isNaN(current)) return null;
@@ -164,19 +163,20 @@ function KpiTile({ spec, data }: { spec: ChartSpec; data: ChartData }) {
 // --- Tables -----------------------------------------------------------------------------------------
 
 function columnsOf(spec: ChartSpec, data: ChartData): string[] {
-  const time = timeKey(spec);
+  const time = spec.time_dimension;
   const dims = [...(time ? [time] : []), ...spec.dimensions, ...(spec.pivot_columns ?? []), ...(spec.distribute_across ?? []),
     ...(spec.value_dimension ? [spec.value_dimension] : [])];
   const measures = [...spec.measures, ...(spec.line_measures ?? [])];
   const known = new Set([...dims, ...measures]);
-  return [...dims, ...measures, ...Object.keys(data.rows[0] ?? {}).filter((key) => !known.has(key) && !key.startsWith(spec.time_dimension ?? "\0"))];
+  return [...dims, ...measures, ...Object.keys(data.rows[0] ?? {}).filter((key) => !known.has(key))];
 }
 
 export function DataTable({ spec, data, limit = 500 }: { spec: ChartSpec; data: ChartData; limit?: number }) {
   const columns = columnsOf(spec, data);
   const measures = new Set([...spec.measures, ...(spec.line_measures ?? [])]);
-  const time = timeKey(spec);
-  const showTotals = spec.viz === "table" && spec.totals !== false && data.rows.length > 1;
+  const time = spec.time_dimension;
+  // Only a chart that asks for totals gets them: a sum is wrong for averages and rates, and the rows don't say which is which.
+  const showTotals = spec.viz === "table" && Boolean(spec.totals) && data.rows.length > 1;
   return (
     <div className="h-full overflow-auto">
       <table className="w-full text-xs">
@@ -203,7 +203,7 @@ export function DataTable({ spec, data, limit = 500 }: { spec: ChartSpec; data: 
           <tfoot className="sticky bottom-0 bg-card font-medium">
             <tr>{columns.map((column, index) => (
               <td key={column} className={cn("border-t border-border px-2 py-1.5", measures.has(column) && "text-right tabular-nums")}>
-                {measures.has(column) && data.annotation.measures?.[column]?.additive
+                {measures.has(column)
                   ? formatNumber(data.rows.reduce((sum, row) => sum + (num(row[column]) || 0), 0), formatOf(data.annotation, column))
                   : index === 0 ? "Total" : ""}
               </td>
@@ -225,7 +225,7 @@ function Pivot({ spec, data }: { spec: ChartSpec; data: ChartData }) {
   const cols = colKey ? [...new Set(data.rows.map((row) => label(row[colKey])))] : [titleOf(data.annotation, measure)];
   const cell = new Map<string, number>();
   for (const row of data.rows) cell.set(`${rowName(row)}\u0000${colKey ? label(row[colKey]) : cols[0]}`, num(row[measure]));
-  const additive = Boolean(data.annotation.measures?.[measure]?.additive) && spec.totals !== false;
+  const additive = Boolean(spec.totals);
   const sum = (values: number[]) => values.reduce((total, v) => total + (Number.isNaN(v) ? 0 : v), 0);
   return (
     <div className="h-full overflow-auto">
@@ -287,7 +287,7 @@ export function ChartBody({ spec, data, view, onReady }: { spec: ChartSpec; data
     // Drawn in HTML, so ready as soon as it's on the page.
     if (view === "table" || (KPIS.has(spec.viz) && spec.viz !== "gauge" && spec.viz !== "bullet") || ["table", "pivot", "word_cloud"].includes(spec.viz)) onReady();
   }, [spec, view, onReady]);
-  if (data.rows.length === 0) return <p className="flex h-full items-center justify-center text-xs text-muted-foreground">No data for this window.</p>;
+  if (data.rows.length === 0) return <p className="flex h-full items-center justify-center text-xs text-muted-foreground">No rows.</p>;
   if (view === "table" && spec.viz !== "pivot") return <DataTable spec={spec} data={data} />;
   if (spec.viz === "big_number" || spec.viz === "big_number_trend") return <KpiTile spec={spec} data={data} />;
   if (spec.viz === "table") return <DataTable spec={spec} data={data} />;
@@ -298,7 +298,7 @@ export function ChartBody({ spec, data, view, onReady }: { spec: ChartSpec; data
 
 export type ChartState = "loading" | "ready" | "error";
 
-/** A chart in a card: its title, whether it's certified, the window it covers, and Chart or Table. */
+/** A chart in a card: its title, and Chart or Table. */
 export function ChartCard({ spec, data, error, className, actions }: { spec: ChartSpec; data: ChartData | null; error?: string | null;
   className?: string; actions?: React.ReactNode }) {
   const [view, setView] = useState<"chart" | "table">("chart");
@@ -313,7 +313,6 @@ export function ChartCard({ spec, data, error, className, actions }: { spec: Cha
   const ready = useCallback(() => { if (data) setDrawnFor({ data, view }); }, [data, view]);
   const drawn = drawnFor !== null && drawnFor.data === data && drawnFor.view === view;
   const state: ChartState = error ? "error" : data && drawn ? "ready" : "loading";
-  const period = data ? formatWindow(data.window) : null;
   const measureTitle = data && spec.measures[0] ? titleOf(data.annotation, spec.measures[0]) : null;
 
   return (
@@ -323,11 +322,8 @@ export function ChartCard({ spec, data, error, className, actions }: { spec: Cha
       <header className="mb-2 flex min-w-0 items-start gap-2">
         <div className="min-w-0 flex-1">
           <h3 className="truncate text-[13px] font-semibold" title={spec.title}>{spec.title}</h3>
-          {(spec.subtitle || period) && (
-            <p className="truncate text-[11px] text-muted-foreground">{[spec.subtitle, period].filter(Boolean).join(" · ")}</p>
-          )}
+          {spec.subtitle && <p className="truncate text-[11px] text-muted-foreground">{spec.subtitle}</p>}
         </div>
-        {data && <Certified certified={data.certified} className="shrink-0 text-[11px]" />}
         {!plain && data && data.rows.length > 0 && (
           <Segmented label={`${spec.title}: view`} value={view} onChange={setView} className="shrink-0"
             options={[{ value: "chart", label: <BarChart3 className="size-3.5" aria-label="Chart" /> }, { value: "table", label: <Table2 className="size-3.5" aria-label="Table" /> }]} />
@@ -339,7 +335,7 @@ export function ChartCard({ spec, data, error, className, actions }: { spec: Cha
           : data ? <div className="rise h-full"><ChartBody spec={spec} data={data} view={view} onReady={ready} /></div>
           : <Skeleton kpi={kpi} />}
       </div>
-      {data?.truncated && <p className="mt-1 text-[11px] text-warning">Showing the first {spec.limit} rows only.</p>}
+      {data?.truncated && <p className="mt-1 text-[11px] text-warning">Only the first {data.rows.length} rows are shown.</p>}
     </article>
   );
 }

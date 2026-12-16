@@ -11,13 +11,13 @@ import { Markdown } from "@/components/markdown";
 import { ResultCard } from "@/components/result-card";
 import { RunTimeline } from "@/components/run-timeline";
 import { ErrorState, Loading } from "@/components/states";
-import { api, type ChatSummary, type ChatTurn, type SourceRow } from "@/lib/api";
+import { api, type ChatSummary, type ChatTurn, type Source } from "@/lib/api";
 import type { ChartSpec } from "@/lib/charts";
 import { currentStep, toStages } from "@/lib/steps";
 import { useRun } from "@/lib/use-run";
 import { cn } from "@/lib/utils";
 
-const HINT = "Answers come from the semantic model, as you're allowed to see it";
+const HINT = "Nova answers with SQL it writes from what it learned about your data";
 
 /** How the answer was worked out, loaded only when someone opens it. */
 function ReasoningTrace({ runId }: { runId: string }) {
@@ -109,13 +109,13 @@ function Conversations({ chats, active }: { chats: ChatSummary[]; active: string
 }
 
 function Start({ onSend }: { onSend: (text: string) => void }) {
-  const [sources, setSources] = useState<SourceRow[]>([]);
+  const [sources, setSources] = useState<Source[]>([]);
   useEffect(() => { api.sources().then(setSources).catch(() => undefined); }, []);
-  const questions = sources.flatMap((source) => (source.skill ? QUESTIONS[source.slug] ?? [] : []));
+  const questions = sources.flatMap((source) => (source.status === "ready" ? QUESTIONS[source.slug] ?? [] : []));
   return (
     <div className="mx-auto flex h-full max-w-2xl flex-col justify-center px-6 py-12">
       <h1 className="text-center text-[26px] font-semibold tracking-tight">Ask anything about your data</h1>
-      <p className="mt-2 text-center text-sm text-muted-foreground">Every answer is a query of the semantic model, so it uses the same definitions as your dashboards.</p>
+      <p className="mt-2 text-center text-sm text-muted-foreground">Every answer is a query of your data, with the SQL to show for it.</p>
       <Composer className="mt-8" onSend={onSend} autoFocus hint={HINT} />
       {questions.length > 0 && (
         <div className="mt-5 flex flex-wrap justify-center gap-2">
@@ -131,7 +131,7 @@ function Start({ onSend }: { onSend: (text: string) => void }) {
   );
 }
 
-/** Analytics Chat: a conversation with Nova about the data, answered from the semantic layer. */
+/** Analytics Chat: a conversation with Nova about the data. */
 export function ChatView({ threadId }: { threadId: string | null }) {
   const router = useRouter();
   const [turns, setTurns] = useState<ChatTurn[] | null>(threadId ? null : []);
