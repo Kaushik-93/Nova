@@ -18,15 +18,6 @@
   --color-success: var(--success);
   --color-warning: var(--warning);
   --color-rail: var(--rail);
-  /* Member types, as in the semantic layer: text and number dimensions, time, measures, segments. */
-  --color-dim: var(--dim);
-  --color-dim-foreground: var(--dim-foreground);
-  --color-time: var(--time);
-  --color-time-foreground: var(--time-foreground);
-  --color-measure: var(--measure);
-  --color-measure-foreground: var(--measure-foreground);
-  --color-segment: var(--segment);
-  --color-segment-foreground: var(--segment-foreground);
   --shadow-card: 0 1px 2px rgb(16 16 24 / 0.04), 0 1px 3px rgb(16 16 24 / 0.03);
   --shadow-raised: 0 4px 16px rgb(16 16 24 / 0.06), 0 1px 3px rgb(16 16 24 / 0.05);
 }
@@ -46,14 +37,6 @@
   --destructive: #d12f2f;
   --success: #1c7c45;
   --warning: #a8590b;
-  --dim: #e5eaf4;
-  --dim-foreground: #33426a;
-  --time: #e1efe5;
-  --time-foreground: #286640;
-  --measure: #f4ead6;
-  --measure-foreground: #74510f;
-  --segment: #efe6f7;
-  --segment-foreground: #653c8c;
   --grid: #eceef2;
   --axis: #868ba0;
   /* One hue, light to dark, for how much of something: heatmaps, the calendar and the map. */
@@ -78,14 +61,6 @@
   --destructive: #f37373;
   --success: #52d38a;
   --warning: #f2b54c;
-  --dim: #1f2a40;
-  --dim-foreground: #adc0e6;
-  --time: #1a2e23;
-  --time-foreground: #96d3ab;
-  --measure: #33291a;
-  --measure-foreground: #e6c78c;
-  --segment: #2b2238;
-  --segment-foreground: #cfb4ec;
   --grid: #282c38;
   --axis: #8a8fa3;
   /* Dark mode keeps the hue but runs from the surface up, so more is brighter. */

@@ -8,17 +8,17 @@ import { Page } from "@/components/page";
 import { EmptyState, ErrorState, Loading } from "@/components/states";
 import { api, type WorkbookRow } from "@/lib/api";
 
-/** Someone's workbooks: their own explorations of the semantic model, a query per tab. */
+/** Workbooks: SQL queries and the charts drawn from them, a query per tab. */
 export default function WorkbooksPage() {
   const [rows, setRows] = useState<WorkbookRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => { api.workbooks().then(setRows).catch((cause) => setError(cause.message)); }, []);
   return (
-    <Page title="Workbooks" icon={<Table2 className="size-4" />} description="Explore the semantic model a query at a time. Workbooks are yours alone; add a tab to a dashboard to share it."
+    <Page title="Workbooks" icon={<Table2 className="size-4" />} description="Write SQL, see the results, and chart them. Add a tab to a dashboard to keep it there."
       actions={<Link href="/workbooks/new" className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-primary px-3.5 text-[13px] font-medium text-primary-foreground shadow-card hover:opacity-90"><Plus className="size-4" /> New workbook</Link>}>
       {error && <ErrorState message={error} />}
       {!rows && !error && <Loading />}
-      {rows?.length === 0 && <EmptyState title="No workbooks yet">Start one here, or choose Explore on an answer in Analytics chat.</EmptyState>}
+      {rows?.length === 0 && <EmptyState title="No workbooks yet">Start one here, or choose Explore on a chat answer.</EmptyState>}
       {rows && rows.length > 0 && (
         <ul className="divide-y divide-border rounded-xl border border-border bg-card shadow-card">
           {rows.map((row) => (

@@ -1,4 +1,4 @@
-/** Charts as Nova stores them (agent/semantic/charts.py), and reading their data from Cube's rows. */
+/** Charts as Nova stores them: a ClickHouse query and how to draw it, and reading their data from its rows. */
 
 export type Viz =
   | "big_number" | "big_number_trend" | "gauge" | "bullet"
@@ -7,23 +7,23 @@ export type Viz =
   | "histogram" | "box_plot" | "scatter" | "heatmap" | "calendar" | "radar"
   | "sankey" | "network" | "tree" | "world_map" | "table" | "pivot" | "word_cloud";
 
+export type Grain = "day" | "week" | "month" | "quarter" | "year";
+export type Format = "currency" | "percent" | "number";
+
+/** `measures`, `dimensions`, `time_dimension` and the other column fields name columns of the query's result. */
 export type ChartSpec = {
   key: string;
   title: string;
-  viz: Viz;
   subtitle?: string | null;
+  viz: Viz;
+  sql: string;
   measures: string[];
   dimensions: string[];
   time_dimension?: string | null;
-  grain?: "day" | "week" | "month" | "quarter" | "year" | null;
-  periods?: number | null;
-  include_partial_period?: boolean;
-  date_range?: string[] | null;
-  fixed_dates?: boolean;
+  grain?: Grain | null;
   time_axis?: boolean | null;
-  filters?: { member: string; operator: string; values: string[] }[];
-  segments?: string[];
-  limit?: number;
+  labels?: Record<string, string>;
+  formats?: Record<string, Format>;
   descending?: boolean;
   horizontal?: boolean;
   stacking?: "none" | "stacked" | "percent";
@@ -42,58 +42,48 @@ export type ChartSpec = {
   tree_root?: string | null;
 };
 
-export type DashboardFilter = { name: string; member: string; applies_to: string[] };
-export type DashboardSpec = {
-  title: string;
-  charts: ChartSpec[];
-  rows: { key: string; width: number }[][];
-  filters: DashboardFilter[];
-  time_filter: boolean;
-};
+export type DashboardSpec = { title: string; charts: ChartSpec[]; rows: { key: string; width: number }[][] };
 
-/** What Cube says about a member, plus `additive` from Nova: whether its values can be summed into a total. */
-type MemberNote = { title?: string; shortTitle?: string; type?: string; format?: string; meta?: { unit?: string }; additive?: boolean };
-export type Annotation = { measures?: Record<string, MemberNote>; dimensions?: Record<string, MemberNote>; timeDimensions?: Record<string, MemberNote> };
+/** Display names and number formats by column, built by the API from a spec's labels and formats. */
+export type Annotation = { measures?: Record<string, { title?: string; format?: string }>; dimensions?: Record<string, { title?: string }> };
 export type ChartData = {
   key: string;
+  sql: string;
+  columns: { name: string; type: string }[];
   rows: Record<string, unknown>[];
   row_count: number;
   truncated: boolean;
-  window: [string, string] | null;
   annotation: Annotation;
-  certified: boolean;
 };
 
 export const KPIS = new Set<Viz>(["big_number", "big_number_trend", "gauge", "bullet"]);
 const TIME_SERIES = new Set<Viz>(["line", "smooth_line", "step_line", "area", "big_number_trend"]);
 const X_AXIS = new Set<Viz>([...TIME_SERIES, "bar", "dots", "combo", "waterfall", "heatmap"]);
 
-/** Whether time runs along the bottom; the same rule as the server's. */
+/** Whether time runs along the bottom. */
 export function timeOnX(spec: ChartSpec): boolean {
   if (TIME_SERIES.has(spec.viz) || spec.viz === "calendar") return true;
-  if (spec.viz === "table") return Boolean(spec.time_axis && spec.time_dimension && spec.grain);
-  if (!X_AXIS.has(spec.viz) || !spec.time_dimension || !spec.grain) return false;
+  if (spec.viz === "table") return Boolean(spec.time_axis && spec.time_dimension);
+  if (!X_AXIS.has(spec.viz) || !spec.time_dimension) return false;
   if (spec.time_axis != null) return spec.time_axis;
   return spec.dimensions.length < (spec.viz === "heatmap" ? 2 : 1);
 }
 
-/** The key a time dimension's values have in a row. */
+/** The column holding the period along the bottom, if time runs along it. */
 export function timeKey(spec: ChartSpec): string | null {
-  if (!spec.time_dimension || !timeOnX(spec)) return null;
-  return `${spec.time_dimension}.${spec.viz === "calendar" ? "day" : spec.grain}`;
+  return spec.time_dimension && timeOnX(spec) ? spec.time_dimension : null;
 }
 
 export const num = (value: unknown) => (value == null || value === "" ? NaN : Number(value));
 
 export function titleOf(annotation: Annotation, member: string): string {
-  const note = annotation.measures?.[member] ?? annotation.dimensions?.[member] ?? annotation.timeDimensions?.[member];
-  return note?.shortTitle ?? note?.title ?? member.split(".").at(-1)!.replaceAll("_", " ");
+  const note = annotation.measures?.[member] ?? annotation.dimensions?.[member];
+  return note?.title ?? member.replaceAll("_", " ");
 }
 
-export type Format = "currency" | "percent" | "number";
 export function formatOf(annotation: Annotation, member: string | undefined): Format {
   const note = member ? annotation.measures?.[member] : undefined;
-  if (note?.format === "currency" || note?.meta?.unit === "USD") return "currency";
+  if (note?.format === "currency") return "currency";
   if (note?.format === "percent") return "percent";
   return "number";
 }
@@ -132,14 +122,6 @@ export function formatPeriod(value: unknown, grain?: string | null): string {
   if (grain === "year") return String(date.getUTCFullYear());
   if (grain === "quarter") return `Q${Math.floor(date.getUTCMonth() / 3) + 1} ${date.getUTCFullYear()}`;
   return (LABELS[grain as keyof typeof LABELS] ?? LABELS.day).format(date);
-}
-
-const RANGE = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
-export function formatWindow(window: [string, string] | null): string | null {
-  if (!window) return null;
-  const [from, to] = window;
-  if (from.startsWith("1900")) return `Up to ${RANGE.format(new Date(`${to}T00:00:00Z`))}`;
-  return `${RANGE.format(new Date(`${from}T00:00:00Z`))} – ${RANGE.format(new Date(`${to}T00:00:00Z`))}`;
 }
 
 export function label(value: unknown): string {

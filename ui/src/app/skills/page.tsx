@@ -1,6 +1,6 @@
 import { redirect } from "next/navigation";
 
-/** Skills became the Catalog. */
+/** Skills are listed with their sources. */
 export default function Skills() {
-  redirect("/catalog");
+  redirect("/sources");
 }
