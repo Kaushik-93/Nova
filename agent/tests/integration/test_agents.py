@@ -106,3 +106,25 @@ def test_a_skill_that_still_fails_is_saved_with_a_warning(settings, db, clickhou
     learn_source(database="rental", skills=skills, clickhouse=clickhouse, model=model, emit=lambda e: None)
     assert skills.read("rental").startswith("> **Needs review:**")
     assert verify_skill(clickhouse, RENTAL_SKILL) == []
+
+
+def test_a_source_being_relearned_keeps_its_skill_in_use(settings, db, clickhouse, skills):
+    skills.write("rental", RENTAL_SKILL, edited=False)
+    skills.set_status("rental", "learning")
+    assert [s["database"] for s in skills.ready()] == ["rental"]
+    skills.set_status("rental", "failed", "boom")
+    assert [s["database"] for s in skills.ready()] == ["rental"]
+
+
+def test_a_run_that_makes_no_charts_is_sent_back_once(settings, db, clickhouse, skills):
+    skills.write("rental", RENTAL_SKILL, edited=False)
+    model = ScriptedModel(replies=[
+        AIMessage("I would build a chart of revenue."),
+        call("create_chart", title="Revenue", sql=REVENUE),  # no viz or measures: worked out from the result
+        AIMessage("Done."),
+    ])
+    result = run(model, settings, db, clickhouse, skills)
+    assert "haven't made any charts" in model.seen[1][-1].content and "'rental'" in model.seen[1][-1].content
+    assert result.status is RunStatus.FINISHED
+    spec = db.one("SELECT spec FROM dashboards WHERE slug = ?", (result.dashboard_slug,))["spec"]
+    assert '"viz":"big_number"' in spec.replace(" ", "")

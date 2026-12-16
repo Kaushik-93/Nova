@@ -82,8 +82,15 @@ def run_dashboard(*, settings: Settings, db: Database, clickhouse: ClickHouse, s
         load_existing(runtime)
         agent = build_agent(runtime, model)
         intro = f"Sources (load_skill takes the name before the colon):\n{describe_sources(runtime.sources)}\n\n"
-        result = agent.invoke({"messages": [HumanMessage(intro + describe_existing(runtime) + prompt)]},
-                              {"recursion_limit": RECURSION_LIMIT})
+        config = {"recursion_limit": RECURSION_LIMIT}
+        result = agent.invoke({"messages": [HumanMessage(intro + describe_existing(runtime) + prompt)]}, config)
+        if runtime.state.spec is None or not runtime.state.spec.charts:
+            # Small models in particular stop to describe a plan instead of building it. Send it back
+            # once, naming the source, since a wrong source name is a common way they stall.
+            nudge = (f"You haven't made any charts yet. The source is "
+                     f"{' or '.join(repr(s['database']) for s in runtime.sources)}. Call create_chart now, once per "
+                     "chart, with SQL that answers the request, then finish_dashboard.")
+            result = agent.invoke({"messages": [*result["messages"], HumanMessage(nudge)]}, config)
         answer = final_text(result)
         if finish_anyway(runtime):
             return result_from(runtime, RunStatus.FINISHED, answer=answer)

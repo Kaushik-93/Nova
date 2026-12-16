@@ -72,11 +72,13 @@ class Skills:
             result.append({"slug": name, "database": name, "display_name": display_name(name, item.get("comment")),
                            "status": status, "tables": item["tables"], "error": row.get("error"),
                            "skill_updated_at": self._modified(name) if has_skill else None,
-                           "edited": bool(row.get("edited"))})
+                           "edited": bool(row.get("edited")), "has_skill": has_skill})
         return result
 
     def ready(self) -> list[dict[str, Any]]:
-        return [source for source in self.sources() if source["status"] == "ready"]
+        """The sources the agents can use: every one with a skill. While a source is relearned, or if
+        relearning fails, its last skill stays in use until a new one replaces it."""
+        return [source for source in self.sources() if source["has_skill"]]
 
     def detail(self, database: str) -> dict[str, Any]:
         markdown = self.read(database)
