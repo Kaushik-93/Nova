@@ -78,6 +78,7 @@ httpx==0.28.1
     #   google-genai
     #   langchain-core
     #   langgraph-sdk
+    #   ollama
 httpx2==2.16.0
     # via
     #   anthropic
@@ -115,6 +116,7 @@ langchain-core==1.7.5
     #   langchain
     #   langchain-anthropic
     #   langchain-google-genai
+    #   langchain-ollama
     #   langchain-openai
     #   langgraph
     #   langgraph-checkpoint
@@ -122,6 +124,8 @@ langchain-core==1.7.5
     #   langgraph-sdk
 langchain-google-genai==4.4.2
     # via deepagents
+langchain-ollama==1.2.0
+    # via -r agent/requirements.txt
 langchain-openai==1.7.3
     # via -r agent/requirements.txt
 langchain-protocol==0.0.20
@@ -149,6 +153,8 @@ langsmith==0.14.17
     #   langchain-core
 lz4==4.4.5
     # via trino
+ollama==0.6.5
+    # via langchain-ollama
 openai==3.45.0
     # via langchain-openai
 opentelemetry-api==1.45.2
@@ -198,6 +204,7 @@ pydantic==2.14.2
     #   langchain-google-genai
     #   langgraph
     #   langsmith
+    #   ollama
     #   openai
     #   pydantic-settings
 pydantic-core==2.50.2

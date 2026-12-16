@@ -31,6 +31,16 @@ def test_anthropic_is_supported(monkeypatch):
     assert model.model == "claude-opus-5-5"
 
 
+def test_ollama_sets_its_context_and_keeps_thinking_apart():
+    from langchain_ollama import ChatOllama
+
+    model = build_model(settings("ollama", "qwen3:0.6b").model_copy(update={"ollama_num_ctx": 8192}))
+    assert isinstance(model, ChatOllama)
+    assert model.model == "qwen3:0.6b"
+    assert model.num_ctx == 8192
+    assert model.reasoning is True
+
+
 def test_an_unknown_provider_is_refused():
     with pytest.raises(InvalidRequest, match="MODEL_PROVIDER"):
         build_model(settings("nope", "x"))

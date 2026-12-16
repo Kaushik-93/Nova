@@ -128,6 +128,11 @@ def run_chat(*, settings: Settings, pool: ConnectionPool, model: BaseChatModel, 
         return ChatResult(status=status, thread_id=thread_id, run_id=context.run_id, answer=answer, results=shown,
                           error=error, usage=runtime.budget.snapshot())
 
+    if not runtime.sources:
+        # With nothing to load, a model invents arguments for load_skill rather than saying so.
+        runtime.close()
+        return finish(RunStatus.FAILED, error="There's no data source you can ask about yet. A source has to finish "
+                                              "connecting, and you need access to it.")
     try:
         agent = build_chat_agent(runtime, shown, checkpointer=checkpointer)
         config = {"configurable": {"thread_id": thread_id}, "recursion_limit": RECURSION_LIMIT}

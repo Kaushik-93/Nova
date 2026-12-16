@@ -9,6 +9,8 @@ x-agent-env: &agent-env
   NOVA_CHAT_EFFORT: ${NOVA_CHAT_EFFORT:-low}
   ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
   OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+  OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+  OLLAMA_NUM_CTX: ${OLLAMA_NUM_CTX:-32768}
   NOVA_SKILLS_DIR: /app/skills
   NOVA_PUBLIC_API_URL: ${NOVA_PUBLIC_API_URL}
   NOVA_JWT_SECRET: ${NOVA_JWT_SECRET}
@@ -176,6 +178,9 @@ services:
       context: ../agent
     profiles: ["test"]
     command: ["pytest", "-c", "agent/pyproject.toml", "--rootdir=/app", "agent/tests", "-q"]
+    # Reaches an Ollama running on this machine; Docker Desktop has this already, Linux doesn't.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     environment:
       <<: *agent-env
       DEMO_OWNER_PASSWORD: ${DEMO_OWNER_PASSWORD}
@@ -220,6 +225,9 @@ services:
     build:
       context: ../agent
     command: ["uvicorn", "agent.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    # Reaches an Ollama running on this machine; Docker Desktop has this already, Linux doesn't.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     environment:
       <<: [*agent-env, *oidc-env]
     volumes:
